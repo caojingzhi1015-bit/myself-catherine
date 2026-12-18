@@ -16,7 +16,11 @@ button:focus-visible{outline:1px solid #cbd3e5;outline-offset:5px}
 button:disabled{pointer-events:none}
 #stage.explore canvas{cursor:grab!important}
 #stage.turning,#stage.turning canvas,#stage.turning .hit{cursor:grabbing!important}
-#back{z-index:1000}
+#back,#restore{z-index:1000}
+#restore{right:max(3.25%,env(safe-area-inset-right));top:max(4.5%,env(safe-area-inset-top));gap:.46rem;letter-spacing:.04em;font:italic 16px/1 Georgia,serif;font-variant-numeric:tabular-nums;text-shadow:0 1px 5px #000,0 0 3px #000}
+#restore svg{width:16px;filter:drop-shadow(0 1px 2px #0009)}
+#restore:disabled{visibility:hidden}
+@media(orientation:portrait){#restore{top:max(1.25%,env(safe-area-inset-top))}}
 #stage.explore .hit{touch-action:none}
 .action{display:flex;align-items:center;justify-content:center;gap:18px;position:absolute;opacity:0;transition:opacity .21s;color:#e7ecf1;text-shadow:0 1px 9px #000;min-height:46px;white-space:nowrap;font-size:14px;letter-spacing:.29em;padding:0 8px;font-weight:400}
 .action:not(:disabled){opacity:.9}
@@ -25,7 +29,8 @@ button:disabled{pointer-events:none}
 #enter::after{transform:scaleX(-1);margin-left:-.29em}
 #enter:hover::before,#enter:hover::after{width:53px}
 #back{gap:12px;top:max(4.5%,env(safe-area-inset-top));left:3.25%}
-#back svg{width:34px;transition:transform .45s}
+#back{ text-shadow:0 1px 4px #000,0 0 3px #000,0 0 9px #000b}
+#back svg{filter:drop-shadow(0 1px 2px #000a);width:34px;transition:transform .45s}
 #back:hover svg{transform:translateX(-5px)}
 .hit:focus-visible{outline-offset:-3px}.hit{position:absolute;left:0;top:0;min-height:44px;min-width:44px;border-radius:35%;transform-origin:center;opacity:1}
 #scent{position:absolute;pointer-events:none;left:0;top:0;perspective:550px;opacity:0}
@@ -35,16 +40,17 @@ button:disabled{pointer-events:none}
 #strip small{font:9px Arial,sans-serif;letter-spacing:.18em;text-transform:uppercase}
 #strip b{font:italic 20px/1.05 'Times New Roman',serif}
 #error{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#ddd;font-size:14px;text-align:center}
-@media(orientation:portrait){#enter{bottom:max(10%,env(safe-area-inset-bottom))}#strip{width:194px;height:51px;align-items:center;padding:0}#back{top:max(1.25%,env(safe-area-inset-top));left:3vw;z-index:1}}
+@media(orientation:portrait){#enter{bottom:max(10%,env(safe-area-inset-bottom))}#strip{width:194px;height:51px;align-items:center;padding:0}#back{top:max(1.25%,env(safe-area-inset-top));left:max(3vw,env(safe-area-inset-left))}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"}}</script>
 </head>
 <body>
-<main id="stage" aria-label="气味私人档案" aria-description="在展厅左右拖动可环绕一周，上下拖动改变视角。方向键调整视角，Home 键回到正面，Esc 返回。">
+<main id="stage" aria-label="气味私人档案" aria-description="双指开合可缩放，双指平移可查看细节。展厅内单指左右拖动可环绕一周，上下拖动改变视角。方向键调整视角，Home 键回到正面，Esc 返回。">
 <canvas id="world" aria-hidden="true"></canvas>
 <button type="button" class="action" id="enter" disabled>点击进入</button>
 <button type="button" class="action" id="back" disabled><svg aria-hidden="true" viewBox="0 0 38 10"><path d="M38 5H1L8 1M1 5l7 4" fill="none" stroke="currentColor" stroke-width="1"/></svg>返回</button>
+<button id="restore" class="action" type="button" disabled aria-label="还原至原始大小" title="还原至 1 倍"><svg aria-hidden="true" viewBox="0 0 18 18"><path d="M1 6.5H6.5V1 M11.5 1V6.5H17 M17 11.5H11.5V17 M6.5 17V11.5H1" fill="none" stroke="currentColor" stroke-width="1.25"/></svg><span>1×</span></button>
 <div id="scent" role="status" aria-live="polite"><div id="strip"><small></small><b></b></div></div>
 <div id="error" role="alert"></div>
 </main>
@@ -311,7 +317,7 @@ function buildBottle(THREE, i) {
     return new T.ShaderMaterial({side:T.DoubleSide,uniforms:{...U,paper:{value:texture}},vertexShader:vert,fragmentShader:shared+`
       uniform sampler2D paper;
       void main(){
-        vec4 base=texture2D(paper,vUV);
+        vec4 base=texture2D(paper,vUV,-.32);
         if(base.a<.45)discard;
         vec3 n=normalize(vN);
         float u=vUV.x*.82+vUV.y*.18;
@@ -389,15 +395,17 @@ function buildBottle(THREE, i) {
   // Label art is typeset locally and printed on the front glass with an alpha cutout.
   function label(w,h,y,z,fn,wrap=0) {
     const c=document.createElement('canvas')
-    c.width=768; c.height=Math.round(768*h/w)
+    const density=index===2?1:1.5
+    c.width=768*density; c.height=Math.round(c.width*h/w)
     const ctx=c.getContext('2d'), dark='#0d1118', light='#fbf7f1'
     ctx.translate(c.width/2,c.height/2)
+    ctx.scale(density,density)
     ctx.textAlign='center'; ctx.textBaseline='middle'
     const type=(text,sz,dy,style='Georgia',col=dark,dx=0,bold='')=>{
       ctx.fillStyle=col; ctx.font=bold+' '+sz+'px '+style
       ctx.fillText(text,dx,dy)
     }
-    fn(ctx,type,dark,light,c.height)
+    fn(ctx,type,dark,light,c.height/density)
     const texture=new T.CanvasTexture(c)
     texture.colorSpace=T.SRGBColorSpace
     texture.anisotropy=4
@@ -597,7 +605,9 @@ async function run(){
  let T=0,clock=0,dir=0,selection=-1,F=0,fd=0,state='INTRO', ready=false, fLength=1.44
  let low=motion.matches
  const target=(depth=true)=>new C.WebGLRenderTarget(1,1,{type:hasHDR?C.HalfFloatType:C.UnsignedByteType,depthBuffer:depth,stencilBuffer:false,minFilter:C.LinearFilter,magFilter:C.LinearFilter,colorSpace:C.LinearSRGBColorSpace})
- const rtBack=target(false),rtFront=target(),rtGlass=target(),rtRoom=target(),rtMirror=target()
+ // Reuse the two HDR buffers after each pass finishes reading its input.
+ // field → back, rear → front, glass → back, room → front, composite → canvas.
+ const rtBack=target(),rtFront=target(),rtGlass=rtBack,rtRoom=rtFront,rtMirror=target()
  const U=(value)=>({value})
  const unitPlane=new C.PlaneGeometry(2,2)
  const fullVert=`varying vec2 vUv; void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`
@@ -607,9 +617,10 @@ async function run(){
  function shader(uniforms,fragmentShader,vertexShader=fullVert,extra={}){
    return new C.ShaderMaterial({uniforms,fragmentShader,vertexShader,depthTest:false,depthWrite:false,...extra})
  }
- const base={uTime:U(0),uAspect:U(1),uQ:U(0),uNear:U(0),uExit:U(0),uAlign:U(0),uZ:U(10)}
+ const base={uView:U(new C.Vector3(1,0,0)),uTime:U(0),uAspect:U(1),uQ:U(0),uNear:U(0),uExit:U(0),uAlign:U(0),uZ:U(10)}
  const common=`
    uniform float uTime,uAspect,uQ,uNear,uExit,uAlign,uZ;
+   uniform vec3 uView;
    const vec3 ice=vec3(.79,.89,1.);
    const vec3 silver=vec3(.96,.97,1.);
    float sat(float a){return clamp(a,0.,1.);}
@@ -933,7 +944,7 @@ uniform vec4 uFocus;
  uniform mat4 uEye;
  uniform float uTurn;
  void main(){
-   vec2 uv=vUv;
+   vec2 uv=vUv/uView.x+uView.yz;
    vec3 look=normalize(vec3((uv-.5)*vec2(uAspect,1.)*.53589838,-1.));
    vec3 dir=(uEye*vec4(look,0.)).xyz;
    vec3 c=darkness(uv)*(.57+.29*uv.x);
@@ -991,9 +1002,11 @@ uniform vec4 uFocus;
    #ifndef BANK
      vec3 q=(viewMatrix*vec4(p,1.)).xyz;
      if(q.z<-.1){
-       float vh=-q.z*.53589838;
-       float u=.5+q.x/(vh*uAspect);
-       float raise=(uFoot.y-.477)*vh-q.y-r*.62*h;
+       float vh=-q.z*.53589838/uView.x;
+       vec4 projected=projectionMatrix*vec4(q,1.);
+       vec2 view=.5+.5*projected.xy/projected.w;
+       float u=view.x;
+       float raise=(uFoot.y+.023-view.y)*vh-r*.62*h;
        p.y+=min(vh*.115,max(0.,raise))*bell(u-uFoot.x,max(.102,uFoot.z*.93))*(1.-smoothstep(.04,.29,r));
      }
    #endif
@@ -1163,6 +1176,7 @@ uniform vec4 uFocus;
     const near=bottles[selection]
     const bottleLight=low?1:ease(.265,1.25,-a-z)
     positionLens(z,f,near)
+    trackFocus(near)
     for(const [i,b] of bottles.entries()){
        const selected=i===selection,amt=selected?f:0
        const c=low?0:clock*2*Math.PI/b.period,phi=b.phase
@@ -1178,7 +1192,7 @@ uniform vec4 uFocus;
        b.body.userData.setLight(clock,selected&&F<.31?F/.31:-1,bottleLight*(selected?1:1.-f*.34))
        center.copy(b.body.position).project(camera)
        b.eyeDepth=-viewPoint.copy(b.body.position).applyMatrix4(camera.matrixWorldInverse).z
-       const height=b.scale/(b.eyeDepth*2*halfFov)
+       const height=magnify.factor*b.scale/(b.eyeDepth*2*halfFov)
        projectedTip.set(0,.36*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
        b.projectedAngle=Math.atan2((center.x-projectedTip.x)*ar,projectedTip.y-center.y)
        b.cx=(center.x+1)*.5;b.cy=(1-center.y)*.5;b.pxHeight=H*height
@@ -1237,7 +1251,7 @@ uniform vec4 uFocus;
      attribute vec4 aSpeck;
      uniform vec2 uSize;
      uniform float uTime,uGleam,uDim,uAspect;
-     uniform vec3 uOrigin;
+     uniform vec3 uOrigin,uView;
      varying vec4 tint;
      void main(){
        float p=aSpeck.x;
@@ -1251,7 +1265,7 @@ uniform vec4 uFocus;
        float d=max(.01,-v.z);
        float bokeh=1.-smoothstep(2.5,8.1,d);
        float pSize=(.0039+.0056*aSpeck.z)*clamp(uSize.y,490.,2400.)*clamp(12./d,.67,1.92);
-       gl_PointSize=clamp(pSize*(1.+2.8*bokeh+.22*aSpeck.w),2.4,38.);
+       gl_PointSize=clamp(pSize*sqrt(uView.x)*(1.+2.8*bokeh+.22*aSpeck.w),2.4,48.);
        float beam=.58+.37*sin(1.64*t+p+.33*position.y);
        float power=.077+.86*pow(aSpeck.y,3.6);
        power*=(1.-.31*aSpeck.w)*beam*(.78+uGleam*.55)*(1.-.4*uDim);
@@ -1383,7 +1397,7 @@ uniform vec4 uFocus;
     return ready&&!stills&&!dir&&!paused&&T===duration&&!orbit.glide?.backward
  }
  stage.addEventListener('pointerdown',e=>{
-   if(!inRoom()||!e.isPrimary||e.button!==0||orbit.drag||back.contains(e.target)||fd)return
+   if(!inRoom()||!e.isPrimary||e.button!==0||orbit.drag||back.contains(e.target)||restore.contains(e.target)||fd)return
    stopOrbit()
    const hit=objectAt(e)
    orbit.drag={id:e.pointerId,x:e.clientX,y:e.clientY,lx:e.clientX,ly:e.clientY,t:e.timeStamp,moved:false,hit}
@@ -1409,8 +1423,8 @@ uniform vec4 uFocus;
      px=py=mx=my=0;orbit.hover=0
      stage.classList.add('turning')
    }
-   const dx=-(e.clientX-d.lx)*circle/W
-   const dy=(e.clientY-d.ly)*1.55/H
+   const dx=-(e.clientX-d.lx)*circle/(W*magnify.factor)
+   const dy=(e.clientY-d.ly)*1.55/(H*magnify.factor)
    const ms=Math.max(9,e.timeStamp-d.t)
    orbit.yaw=turn(orbit.yaw+dx);orbit.pitch=clamp(orbit.pitch+dy,-tiltLimit,tiltLimit)
    orbit.vx=mix(orbit.vx,clamp(dx*1000/ms,-3.65,3.65),.58)
@@ -1431,11 +1445,11 @@ uniform vec4 uFocus;
  }
  for(const event of ['pointerup','pointercancel','lostpointercapture'])stage.addEventListener(event,endOrbit)
  stage.addEventListener('dblclick',e=>{
-    if(inRoom()&&selection===-1&&e.target===world)tweenOrbit(0,0)
+    if(inRoom()&&selection===-1&&e.target===world){resetZoom(.24);tweenOrbit(0,0)}
  })
  addEventListener('blur',()=>{stopOrbit();px=py=0})
  addEventListener('keydown',e=>{
-    if(!inRoom()||orbit.drag||e.altKey||e.ctrlKey||e.metaKey)return
+    if(!inRoom()||orbit.drag||pinch||e.altKey||e.ctrlKey||e.metaKey)return
     const target=orbit.glide
     const yaw=target?target.x+target.dy:orbit.yaw
     const pitch=target?target.y+target.dp:orbit.pitch
@@ -1449,6 +1463,152 @@ uniform vec4 uFocus;
       default:return
     }
     e.preventDefault()
+ })
+ // A view window in the camera's full frustum. The renderer continues to draw
+ // the cropped frustum at full output resolution and raycasting uses the same lens.
+ const restore=$('restore'),readout=restore.querySelector('span')
+ const magnify={factor:1,x:0,y:0,reset:null,following:null}
+ const fingers=new Map()
+ let pinch=null,mutedUntil=0
+ function syncProjection(){
+   const {factor,x,y}=magnify
+   if(factor===1)camera.clearViewOffset()
+   else camera.setViewOffset(W,H,x*W,y*H,W/factor,H/factor)
+   base.uView.value.set(factor,x,1-y-1/factor)
+   needsRender=true
+ }
+ function setZoom(factor,x=0,y=0){
+   const z=clamp(factor,1,3),limit=1-1/z
+   magnify.factor=z
+   magnify.x=clamp(x,0,limit);magnify.y=clamp(y,0,limit)
+   if(z===1)magnify.following=null
+   syncProjection()
+ }
+ function resetZoom(seconds=0){
+   magnify.following=null
+   if(seconds>0&&magnify.factor>1&&!low){
+     const {factor,x,y}=magnify
+     magnify.reset={seconds,t:0,factor,x,y}
+     needsRender=true
+   }else{
+     magnify.reset=null
+     if(magnify.factor!==1)setZoom(1)
+   }
+ }
+ function stepZoom(dt){
+   const anim=magnify.reset
+   if(!anim)return
+   anim.t+=dt
+   if(anim.t>=anim.seconds){resetZoom();return}
+   const fraction=1-ease(0,anim.seconds,anim.t)
+   setZoom(1/(1-(1-1/anim.factor)*fraction),anim.x*fraction,anim.y*fraction)
+ }
+ function syncZoom(){
+   const available=ready&&!stills&&!paused&&!dir&&!orbit.glide?.backward&&
+      (T===0||T===duration)&&magnify.factor>1.005
+   switchButton(restore,available)
+   if(available){
+      const title=magnify.factor.toFixed(1).replace(/\.0$/,'')+'×'
+      if(readout.textContent!==title)readout.textContent=title
+   }
+ }
+ // Preserve the point under the fingers while the base camera moves in to
+ // inspect the selected bottle. Following the anchor ignores ambient bobbing.
+ function trackFocus(b){
+   if(!b||magnify.factor===1||magnify.reset){magnify.following=null;return}
+   const p=viewPoint.copy(b.anchor).applyMatrix4(camera.matrixWorldInverse)
+   const x=.5-p.x/(2*p.z*halfFov*ar),y=.5+p.y/(2*p.z*halfFov)
+   const last=magnify.following,z=magnify.factor
+   const f=ease(.15,.99,F)
+   if(last?.b===b){
+     // Ease towards the middle only on selection. Once settled, the user
+     // can freely pan over the label without an automatic recenter.
+     const nudge=fd>0&&!pinch?Math.max(0,f-last.f):0
+     const dx=x-last.x+nudge*last.offsetX,dy=y-last.y+nudge*last.offsetY
+     if(dx||dy)setZoom(z,magnify.x+dx,magnify.y+dy)
+     last.x=x;last.y=y;last.f=f
+   }else{
+     magnify.following={b,x,y,f,offsetX:x-magnify.x-.5/z,offsetY:y-magnify.y-.49/z}
+   }
+ }
+ function canMagnify(){
+   return ready&&!stills&&!paused&&!dir&&!orbit.glide?.backward&&(T===0||T===duration)
+ }
+ function zoomAt(x,y,factor){
+   const old=magnify.factor,z=clamp(factor,1,3)
+   magnify.reset=null
+   setZoom(z,magnify.x+x*(1/old-1/z),magnify.y+y*(1/old-1/z))
+ }
+ function pair(){
+   const [a,b]=fingers.values()
+   return {x:(a.x+b.x)/(2*W),y:(a.y+b.y)/(2*H),d:Math.max(3,Math.hypot(a.x-b.x,a.y-b.y))}
+ }
+ function anchorPair(){
+   const p=pair(),z=magnify.factor
+   pinch={x:magnify.x+p.x/z,y:magnify.y+p.y/z,d:p.d,z}
+ }
+ function cancelTouches(){
+   fingers.clear();pinch=null
+ }
+ // Capture the second pointer before either the glass or the gallery can
+ // interpret it as a tap. Wait until both fingers lift before resuming orbit.
+ stage.addEventListener('pointerdown',e=>{
+   if(e.pointerType!=='touch'||!canMagnify())return
+   if(!fingers.size)mutedUntil=0
+   fingers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+   if(fingers.size<2&&!pinch)return
+   e.stopImmediatePropagation()
+   if(fingers.size===2){
+     orbit.drag=null;orbit.vx=orbit.vy=0;orbit.glide=null
+     pressed=null;vel.set(0,0);rest=0
+     stage.classList.remove('turning');world.style.cursor='default'
+     magnify.reset=null
+     for(const id of fingers.keys())if(!stage.hasPointerCapture(id))stage.setPointerCapture(id)
+     anchorPair()
+   }
+ },true)
+ stage.addEventListener('pointermove',e=>{
+   const p=fingers.get(e.pointerId)
+   if(!p)return
+   p.x=e.clientX;p.y=e.clientY
+   if(!pinch)return
+   e.stopImmediatePropagation()
+   if(fingers.size!==2||!canMagnify())return
+   const m=pair(),z=clamp(pinch.z*m.d/pinch.d,1,3)
+   setZoom(z,pinch.x-m.x/z,pinch.y-m.y/z)
+ },true)
+ function endTouch(e){
+   if(!fingers.delete(e.pointerId)||!pinch)return
+   e.stopImmediatePropagation()
+   mutedUntil=performance.now()+320
+   if(fingers.size===2)anchorPair()
+   else if(!fingers.size){
+     pinch=null;rest=0
+     if(magnify.factor<1.025)resetZoom(.12)
+   }
+ }
+ for(const k of ['pointerup','pointercancel'])stage.addEventListener(k,endTouch,true)
+ stage.addEventListener('click',e=>{
+   if(e.detail>0&&performance.now()<mutedUntil){e.preventDefault();e.stopImmediatePropagation()}
+ },true)
+ for(const k of ['gesturestart','gesturechange'])stage.addEventListener(k,e=>{
+   if(canMagnify())e.preventDefault()
+ },{passive:false})
+ addEventListener('blur',cancelTouches)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelTouches()})
+ restore.onclick=()=>resetZoom(.24)
+ stage.addEventListener('wheel',e=>{
+   if(!canMagnify()||pinch||orbit.drag||pressed||e.ctrlKey||e.metaKey)return
+   e.preventDefault()
+   const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?H:1)
+   zoomAt(e.clientX/W,e.clientY/H,magnify.factor*Math.exp(-.0017*delta))
+ },{passive:false})
+ addEventListener('keydown',e=>{
+   if(!canMagnify()||pinch||e.ctrlKey||e.metaKey||e.altKey)return
+   if(e.key==='Home'||e.key==='0')resetZoom(.24)
+   else if(['+','=','-'].includes(e.key)){
+     e.preventDefault();zoomAt(.5,.5,magnify.factor*(e.key==='-'?.8:1.25))
+   }
  })
  // Measured times of the actual glass faces, not opacity cues. The short
  // anticipation is followed by a swift launch and a long, continuous deceleration.
@@ -1485,16 +1645,20 @@ uniform vec4 uFocus;
  }
  function layout(){
    W=stage.clientWidth;H=stage.clientHeight;ar=W/H;portrait=H>W
-   dpr=Math.min(devicePixelRatio,mobile||W<600?1.25:2)
-   renderer.setPixelRatio(dpr);renderer.setSize(W,H,false)
-   camera.aspect=ar; camera.updateProjectionMatrix()
+   // Match the physical display on phones. Bound the area (not just the ratio)
+   // for very large tablets, high-DPI screens and GPU texture limits.
+   const light=mobile||W<600
+   const limit=Math.min(renderer.capabilities.maxTextureSize,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE))
+   dpr=Math.min(devicePixelRatio||1,light?Math.sqrt(3800000/(W*H)):2,limit/Math.max(W,H))
+   renderer.setDrawingBufferSize(W,H,dpr)
+   camera.aspect=ar;syncProjection()
+   if(pinch&&fingers.size===2)anchorPair()
    a=10*halfFov*Math.min(ar,1)*(portrait?.54:.42)
    pivot.scale.setScalar(a*2)
    MARKS[3]=timeAtDepth(a);MARKS[4]=timeAtDepth(-a-.455)
    const buf=renderer.getDrawingBufferSize(new C.Vector2())
 
-   const light=mobile||W<600
-   for(const rt of [rtBack,rtFront,rtGlass,rtRoom])rt.setSize(buf.x,buf.y)
+   for(const rt of [rtBack,rtFront])rt.setSize(buf.x,buf.y)
    rtMirror.setSize(Math.ceil(buf.x*(light?.24:.45)),Math.ceil(buf.y*(light?.24:.45)))
    surfU.uSize.value.copy(buf)
    present.material.uniforms.uPixel.value.set(1/buf.x,1/buf.y)
@@ -1510,6 +1674,7 @@ uniform vec4 uFocus;
  function syncControls(){
    const intro=ready&&!dir&&!paused&&T===0, gallery=ready&&!dir&&!paused&&T===duration&&!orbit.glide?.backward
    stage.classList.toggle("explore",gallery&&!stills)
+   syncZoom()
    switchButton(enter,intro)
    switchButton(back,gallery&&selection<0&&!stills)
    for(const [i,b] of bottles.entries()){
@@ -1536,7 +1701,13 @@ uniform vec4 uFocus;
    if(bottom){
      x=(W-stripW)/2
      y=H-stripH-Math.min(42,H*.044)
-     if(b.cy*H+b.pxHeight*.53>y-11&&b.cy>.51)y=Math.max(22,H*.08)
+     // Reserve the clearer edge for the scent strip during a close inspection.
+     const labelY=b.cy+b.pxHeight/H*[.136,.015,.14,.123][selection]*Math.cos(b.projectedAngle)
+     if(magnify.factor>1.12){
+       if(labelY>.55)b.paperAtTop=true
+       if(labelY<.45)b.paperAtTop=false
+     }else b.paperAtTop=b.cy>.51
+     if(b.cy*H+b.pxHeight*.53>y-11&&b.paperAtTop)y=Math.max(22,H*.08)
      strip.style.transformOrigin='50% 100%'
      strip.style.transform='rotateX('+(-87*(1-paper))+'deg) translateY('+(1-paper)*12+'px)'
    }else{
@@ -1582,7 +1753,7 @@ uniform vec4 uFocus;
  }
  function matchFrame(n){
    if(n<1||n>6||pressed||orbit.drag)return
-   resetOrbit()
+   resetOrbit();resetZoom();cancelTouches()
    T=MARKS[n-1];dir=0;clock=T;paused=(T>0&&T<duration)?1:0
    clearSelection()
    saved.copy(initial);spinner.quaternion.copy(saved)
@@ -1598,6 +1769,7 @@ uniform vec4 uFocus;
  }
  function start(){
    if(!ready||T!==0||dir||pressed||stills)return
+   resetZoom(.26)
    saved.copy(spinner.quaternion)
    vel.set(0,0);dir=1;syncControls()
    world.style.cursor='default'
@@ -1605,6 +1777,7 @@ uniform vec4 uFocus;
  function reverse(){
    if(T<=0||dir!==0||fd||selection>=0||orbit.glide?.backward)return
    paused=0
+   resetZoom(.25)
    if(T===duration)tweenOrbit(0,0,true)
    else dir=-1
    syncControls()
@@ -1613,6 +1786,7 @@ uniform vec4 uFocus;
    if(T!==duration||dir||fd||selection!==-1||stills)return
    stopOrbit()
    const bottle=bottles[i]
+   bottle.paperAtTop=bottle.cy>.51
    bottle.paperSide=bottle.cx<.5?1:-1
    // Preserve the physical back face when choosing a bottle from the rear.
    eyeDir.copy(camera.position).sub(bottle.body.position).normalize()
@@ -1631,7 +1805,7 @@ uniform vec4 uFocus;
  }
  function closeFocus(){
    if(selection<0||fd<0)return
-   fd=-1
+   resetZoom(.32);fd=-1
  }
  function rotate(dx,dy){
    rotDelta.setFromEuler(new C.Euler(dy,dx,0,'YXZ'))
@@ -1670,7 +1844,7 @@ uniform vec4 uFocus;
  for(const k of ['pointerup','pointercancel','lostpointercapture'])world.addEventListener(k,release)
  enter.onclick=start;back.onclick=reverse
  addEventListener('keydown',e=>{
-    if(e.repeat||!ready||stills)return
+    if(e.repeat||!ready||stills||pinch)return
     if(e.key==='Enter'&&T===0){e.preventDefault();start();return}
     if(e.key==='Escape'&&!dir&&T>0){if(selection>=0)closeFocus();else reverse();return}
     if(e.code==='Space'&&!pressed&&!(e.target instanceof HTMLButtonElement&&!e.target.disabled)){
@@ -1685,10 +1859,11 @@ uniform vec4 uFocus;
  function frame(now){
    const dt=lastTime?clamp((now-lastTime)*.001,0,.05):0
    lastTime=now
-   if(!document.hidden&&!paused&&(needsRender||dir||fd||pressed||orbit.drag||orbit.glide||!low)){
+   if(!document.hidden&&!paused&&(needsRender||dir||fd||pressed||orbit.drag||orbit.glide||magnify.reset||!low)){
      if(!low)clock+=dt
      const lag=1-Math.exp(-5.75*dt)
      mx+=(px-mx)*lag;my+=(py-my)*lag
+     stepZoom(dt)
      if(T===duration)stepOrbit(dt)
      let returnTo=-1
      if(dir){
@@ -1704,7 +1879,7 @@ uniform vec4 uFocus;
        if(F===0){
           returnTo=selection;clearSelection()
        }else if(F===fLength)fd=0
-     }else if(T===0&&!pressed&&!low){
+     }else if(T===0&&!pressed&&!pinch&&!low){
        rest+=dt
        if(vel.lengthSq()>1e-6){
          rotate(vel.x*dt,vel.y*dt)
@@ -1729,7 +1904,7 @@ uniform vec4 uFocus;
  base.uZ.value=0;base.uNear.value=a;base.uAlign.value=1
  camera.quaternion.identity();camera.position.set(0,0,0);renderEntry()
  ready=true
- if(query.has('test'))window.__read=()=>({state,T,z:camera.position.z,a,reveal,selection,dir,F,fd,clock,yaw:orbit.yaw,pitch:orbit.pitch})
+ if(query.has('test'))window.__read=()=>({state,T,z:camera.position.z,a,reveal,selection,dir,F,fd,clock,yaw:orbit.yaw,pitch:orbit.pitch,zoom:magnify.factor,offset:[magnify.x,magnify.y],dpr})
  if(stills) {
     window.showPose=matchFrame
     window.orbitTo=(angle,altitude=0)=>{orbit.yaw=angle;orbit.pitch=altitude;render()}
