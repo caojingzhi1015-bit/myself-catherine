@@ -33,14 +33,13 @@ button:disabled{pointer-events:none}
 #back svg{filter:drop-shadow(0 1px 2px #000a);width:34px;transition:transform .45s}
 #back:hover svg{transform:translateX(-5px)}
 .hit:focus-visible{outline-offset:-3px}.hit{position:absolute;left:0;top:0;min-height:44px;min-width:44px;border-radius:35%;transform-origin:center;opacity:1}
-#scent{position:absolute;pointer-events:none;left:0;top:0;perspective:550px;opacity:0}
-#strip{display:flex;position:relative;width:clamp(176px,16vw,245px);height:56px;padding-left:26px;flex-direction:column;justify-content:center;color:#191b20;gap:4px;background:linear-gradient(101deg,#a6a7a7,#e8e7e3 21%,#d2d4d5 65%,#ececea);box-shadow:2px 10px 36px #0006,inset 0 1px #fff7;backface-visibility:visible;overflow:hidden}
-#strip:before{position:absolute;inset:0;content:'';background:repeating-linear-gradient(23deg,transparent,transparent 2px,#31354109 2.5px,transparent 3px),repeating-linear-gradient(104deg,transparent,transparent 1px,#0001 1.5px,transparent 2px);opacity:.55}
-#strip:after{position:absolute;inset:0;content:'';background:linear-gradient(90deg,#0008,#0002 28%,transparent 74%);opacity:var(--fold)}
-#strip small{font:9px Arial,sans-serif;letter-spacing:.18em;text-transform:uppercase}
-#strip b{font:italic 20px/1.05 'Times New Roman',serif}
+#scent{position:absolute;pointer-events:none;left:28%;top:93.2%;transform:translate(-50%,-50%);opacity:0}
+#strip{display:flex;flex-direction:column;align-items:center;gap:clamp(3px,.7vh,8px);color:#eef1f5;text-shadow:0 2px 7px #000;white-space:nowrap}
+#strip small{font:clamp(8px,1.1vh,11px) Arial,sans-serif;letter-spacing:.25em;text-transform:uppercase;color:#b8c4cf}
+#strip b{font:italic clamp(15px,2.7vh,26px)/1.05 'Times New Roman',serif}
+@media (max-height:420px){#strip{flex-direction:row;gap:8px}#strip small{font-size:8px;letter-spacing:.08em}}
 #error{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#ddd;font-size:14px;text-align:center}
-@media(orientation:portrait){#enter{bottom:max(10%,env(safe-area-inset-bottom))}#strip{width:194px;height:51px;align-items:center;padding:0}#back{top:max(1.25%,env(safe-area-inset-top));left:max(3vw,env(safe-area-inset-left))}}
+@media(orientation:portrait){#enter{bottom:max(10%,env(safe-area-inset-bottom))}#scent{left:50%;top:61%}#back{top:max(1.25%,env(safe-area-inset-top));left:max(3vw,env(safe-area-inset-left))}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"}}</script>
@@ -101,26 +100,138 @@ async function offlineThree(){
   }
 }
 
+// Clip the interior mesh against a plane of constant liquid volume. For
+// each triangle, use a point on the water plane as the tetrahedron apex.
+// The cut face then contributes zero and partial faces scale by wet area.
+function liquidLevel(geometry,restHeight){
+  const xyz=geometry.attributes.position.array,idx=geometry.index.array
+  const proj=new Float64Array(xyz.length/3)
+  const faces=new Float64Array(idx.length/3*7)
+  let count=0
+  for(let j=0;j<idx.length;j+=3){
+    const a=idx[j]*3,b=idx[j+1]*3,c=idx[j+2]*3
+    const x=xyz[a],y=xyz[a+1],z=xyz[a+2]
+    const ux=xyz[b]-x,uy=xyz[b+1]-y,uz=xyz[b+2]-z
+    const vx=xyz[c]-x,vy=xyz[c+1]-y,vz=xyz[c+2]-z
+    const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx
+    if(nx*nx+ny*ny+nz*nz<1e-20)continue
+    faces.set([x*nx+y*ny+z*nz,nx,ny,nz,a/3,b/3,c/3],count)
+    count+=7
+  }
+  // Project once for all the bisection steps. Keep the mesh data intact.
+  const cuts=new Float64Array(count/7*4)
+  let lo,hi
+  function project(x,y,z){
+    lo=Infinity;hi=-Infinity
+    for(let j=0,k=0;j<xyz.length;j+=3,k++){
+      const h=x*xyz[j]+y*xyz[j+1]+z*xyz[j+2]
+      proj[k]=h
+      lo=Math.min(lo,h);hi=Math.max(hi,h)
+    }
+    for(let i=0,k=0;i<count;i+=7,k+=4){
+      let a=proj[faces[i+4]],b=proj[faces[i+5]],c=proj[faces[i+6]],tmp
+      if(a>b){tmp=a;a=b;b=tmp}
+      if(b>c){tmp=b;b=c;c=tmp}
+      if(a>b){tmp=a;a=b;b=tmp}
+      cuts[k]=a;cuts[k+1]=b;cuts[k+2]=c
+      cuts[k+3]=x*faces[i+1]+y*faces[i+2]+z*faces[i+3]
+    }
+  }
+  function volume(h){
+    let v=0
+    for(let i=0,k=0;i<count;i+=7,k+=4){
+      const a=cuts[k]
+      if(h<=a)continue
+      const b=cuts[k+1],c=cuts[k+2]
+      const fraction=h>=c?1:h<b?(h-a)*(h-a)/((b-a)*(c-a)):
+          1-(c-h)*(c-h)/((c-a)*(c-b))
+      v+=fraction*(faces[i]-h*cuts[k+3])
+    }
+    return v
+  }
+  project(0,1,0)
+  const target=volume(restHeight)
+  let px=0,py=1,pz=0,height=restHeight
+  return normal=>{
+    const {x,y,z}=normal
+    const delta=Math.hypot(x-px,y-py,z-pz)
+    if(delta<.00002)return height
+    project(x,y,z)
+    // The interior fits inside a unit sphere in local space.
+    let l=Math.max(lo,height-delta-.00001),r=Math.min(hi,height+delta+.00001)
+    for(let i=0;i<17&&r-l>.000012;i++){
+      const mid=(l+r)*.5
+      if(volume(mid)<target)l=mid
+      else r=mid
+    }
+    px=x;py=y;pz=z
+    return height=(l+r)*.5
+  }
+}
+
+// One damped free-surface mode per transparent bottle. Translation and
+// rotation excite it; moving the lens or leaving a pointer parked does not.
+function liquidMotion(T,body,geometry,uniform,restHeight){
+  const height=liquidLevel(geometry,restHeight)
+  const last=new T.Vector3(),speed=new T.Vector3(),v=new T.Vector3()
+  const drive=new T.Vector3(),tilt=new T.Vector3(),rate=new T.Vector3()
+  const previous=new T.Quaternion(),spin=new T.Quaternion(),up=new T.Vector3()
+  let ready=false
+  return (dt,active)=>{
+    const q=body.quaternion,pos=body.position
+    if(!active||!ready||dt<=0||dt>.15){
+      speed.set(0,0,0);rate.set(0,0,0);tilt.set(0,0,0)
+    }else{
+      v.subVectors(pos,last).multiplyScalar(1/(dt*body.scale.x))
+      spin.copy(previous).invert().premultiply(q)
+      const scale=(spin.w<0?-2:2)/dt
+      // Surface normal follows apparent gravity. Lengths are in bottle
+      // heights, and the angular term models entrainment by the walls.
+      drive.subVectors(v,speed).multiplyScalar(.011/dt)
+      drive.y=0
+      drive.x-=spin.z*scale*.033
+      drive.z+=spin.x*scale*.033
+      drive.clampLength(0,.195)
+      speed.copy(v)
+      const steps=Math.ceil(dt*120),h=dt/steps
+      for(let j=0;j<steps;j++){
+        rate.addScaledVector(drive,116*h).addScaledVector(tilt,-116*h)
+        rate.multiplyScalar(1/(1+10.2*h))
+        tilt.addScaledVector(rate,h)
+      }
+      if(tilt.lengthSq()<1e-9&&rate.lengthSq()<1e-7)tilt.set(0,0,0)
+    }
+    last.copy(pos);previous.copy(q);ready=active
+    up.set(tilt.x,1,tilt.z).normalize().applyQuaternion(spin.copy(q).invert())
+    uniform.value.set(up.x,up.y,up.z,height(up))
+  }
+}
+
 // Local glass, fluid, cap and letterpress. Linear output for the scene's HDR pipeline.
 function buildBottle(THREE, i) {
   const T = THREE, g = new T.Group(), tau = Math.PI * 2, index = i
   const U={clockSec:{value:0},sweep:{value:-1},weight:{value:1},variant:{value:i}}
-  g.userData.setLight = function(clock, sweep=-1, weight=1) {
+  U.lit={value:0}
+  U.surface={value:new T.Vector4(0,1,0,.565)}
+  g.userData.setLiquid=null
+  g.userData.setLight = function(clock, sweep=-1, weight=1,lit=0) {
+    U.lit.value=lit
     U.clockSec.value=clock; U.sweep.value=sweep; U.weight.value=weight
   }
   const vert=`
-    varying vec3 vN,vP,vEye;
+    varying vec3 vN,vP,vEye,vLocalEye;
     varying vec2 vUV;
     void main(){
       vec4 p=modelViewMatrix*vec4(position,1.);
       vEye=-p.xyz;vN=normalMatrix*normal;vP=position;vUV=uv;
+      vLocalEye=(vec4(vEye,0.)*modelViewMatrix).xyz;
       gl_Position=projectionMatrix*p;
     }
   `
   const shared=`
-    varying vec3 vN,vP,vEye;
+    varying vec3 vN,vP,vEye,vLocalEye;
     varying vec2 vUV;
-    uniform float clockSec,sweep,weight,variant;
+    uniform float clockSec,sweep,weight,variant,lit;
     const vec3 ice=vec3(.68,.817,1.);
     const vec3 pearl=vec3(1.,.968,.9);
     float sq(float t){return t*t;}
@@ -137,6 +248,7 @@ function buildBottle(THREE, i) {
   `
   const fragment=shared+`
     uniform float role;
+    uniform vec4 surface;
     // Two tall flags with a sparse white edge, a hanging softbox and a silver floor.
     vec3 studio(vec3 r,float b){
       float x=atan(r.x,r.z+.0001);
@@ -159,6 +271,43 @@ function buildBottle(THREE, i) {
       p.b=edgeLine(u,.31+shift,.039);
       return p;
     }
+    // Black enamel. Keep the face dark between the reflections of the
+    // studio cards. Their position follows the eye as the flask turns.
+    vec3 lacquer(vec3 p,vec3 n,vec3 eye,bool cap){
+      vec3 r=reflect(-eye,n);
+      float fresnel=pow(1.-clamp(dot(n,eye),0.,1.),4.);
+      float x=p.x,y=p.y;
+      vec3 c=vec3(.00048,.00064,.00097);
+      float az=atan(r.x,r.z+.0001);
+      float rim=abs(r.y);
+      vec3 softbox=studio(r,.019);
+      c+=softbox*(.014+.31*fresnel+.25*rim)+softbox*softbox*.088;
+      c+=ice*fresnel*.054;
+      if(cap){
+        // Narrow card and a wider, feathered reflection on the curved cap.
+        c+=ice*(.095*stripe(az,-.86,.185)+.64*edgeLine(az,-1.02,.046));
+        c+=pearl*(.33*edgeLine(az,1.25,.045)+.027*stripe(az,1.11,.17));
+        c+=ice*(.64*edgeLine(y,.996,.002)+.27*edgeLine(y,.728,.002));
+        return c;
+      }
+      float f=1.-smoothstep(.38,.94,abs(r.y));
+      float face=1.-smoothstep(.5,.93,abs(n.x));
+      // A slight crown bends the tall softbox around the face and shoulder.
+      float u=x+.075*r.x+.033*r.y+.16*sq(y-.34);
+      float card=.166*stripe(u,-.275,.031)+.74*edgeLine(u,-.281,.005);
+      card+=.048*stripe(u,.28,.03)+.62*edgeLine(u,.306,.006);
+      c+=ice*card*f*face*(.32+.68*smoothstep(.04,.63,y));
+      c+=pearl*stripe(az,-1.48,.16)*.48+ice*stripe(az,1.87,.094)*.7;
+      float shoulder=stripe(y,.653,.034)*(.15+.85*stripe(x,-.175,.207));
+      c+=ice*shoulder*(.082+.9*edgeLine(r.y,.68,.12));
+      c+=pearl*.77*edgeLine(y,.665,.004)*stripe(x,-.19,.117);
+      // Low, broken reflection of the silver surface below the bottle.
+      float wave=y-.071-.05*sin(7.*x-.9+1.3*r.x)-.052*r.y;
+      c+=ice*stripe(wave,.0,.022)*(.009+.032*stripe(x,.17,.14));
+      c+=pearl*edgeLine(wave,.0,.004)*(.025+.17*stripe(x,.24,.061));
+      c+=ice*edgeLine(y,.012,.0025)*(.04+.27*stripe(x,-.147,.13));
+      return c;
+    }
     void main(){
       vec3 N=normalize(vN);
       vec3 V=isOrthographic?vec3(0.,0.,1.):normalize(vEye);
@@ -166,15 +315,18 @@ function buildBottle(THREE, i) {
       float x=P.x,y=P.y,z=P.z;
       float a=abs(dot(V,N));
       float edge=1.-min(1.,a);
+      float scan=sweep<0.?0.:stripe(y+.28*x,1.07-1.22*sweep,.013);
+      vec3 trace=ice*(scan*(.31+edge)+lit*.34*edgeLine(a,.24,.024)*
+                     (.22+.78*stripe(y,.46+.4*sin(clockSec*.83),.28)));
       float t=.053*sin(clockSec*.37+variant*1.8);
       vec3 R=reflect(-V,N);
       vec3 roomRay=R*mat3(viewMatrix);
       R=normalize(R+vec3(x*.72+t,y*.26-.1,0.));
-      float radius=variant<.5?.29:variant<1.5?.245:variant<2.5?.12:.218;
+      float radius=variant==1.?.239:variant==3.?.251:.29;
       float side=abs(x/radius);
-      float foot=variant<.5?.049:variant<1.5?.097:variant<2.5?.075:.052;
-      float fill=variant<.5?.564:variant<1.5?.506:variant<2.5?.589:.544;
-      float waved=y+.0036*sin(x*17.+z*11.+t*8.);
+      float foot=variant==1.?.06:variant==3.?.057:.049;
+      float level=dot(surface.xyz,P)-surface.w;
+      float waved=y+.002*sin(x*17.+z*11.);
       float key=.56+.42*cos(y*10.+x*8.+N.x*2.+t*6.);
       vec3 c=vec3(0.);
       float alpha=1.;
@@ -205,18 +357,43 @@ function buildBottle(THREE, i) {
           c+=pearl*(.78*edgeLine(y,foot+.006,.003)+.22*stripe(y,foot+.012,.016));
           alpha=clamp(.12+edge*1.96+facing*.6+.31*stripe(y,foot+.005,.028),.1,.9);
         }else if(role<2.5){
-          float b=variant==2.?1.:0.;
-          float caustic=.5+.5*cos(14.*y+N.x*5.+x*12.+t*4.);
+          // Above the meniscus, trace through the air to the top of the
+          // liquid. Clip that highlight to the inside of the chamber.
+          vec3 toEye=normalize(vLocalEye);
+          float incidence=dot(toEye,surface.xyz);
+          float meniscus=.003+.004*edge;
+          float lip=level-meniscus;
+          float glint=edgeLine(lip,0.,.0018);
+          if(lip>0.){
+             if(incidence<=.025)discard;
+             vec3 top=P-toEye*(level/incidence);
+             bool oval=variant==0.||variant==4.;
+             vec2 wall=oval?vec2(.254,.108):vec2(variant==1.?.21:.217);
+             float neck=1.-.33*smoothstep(.54,.695,top.y);
+             if(top.y<foot||top.y>.69||length(top.xz/wall)>neck)discard;
+             float fresnel=pow(1.-clamp(incidence,0.,1.),5.);
+             vec3 gloss=ice*(.09+.18*stripe(top.x,-.073,.11)+.23*glint);
+             gloss+=pearl*fresnel*.20;
+             gl_FragColor=vec4(finish(gloss),.32+.32*fresnel);
+             return;
+          }
+          // Refracted studio cards and absorption along the liquid path.
+          vec3 ray=refract(-V,N,1./1.36);
+          float path=(1.-.6*edge)*smoothstep(0.,.065,-lip);
+          vec3 transmitted=studio(normalize(ray+vec3(.42*N.xy,0.)),.051);
+          float caustic=.5+.5*cos(14.*y+N.x*5.+x*12.);
           float low=1.-smoothstep(.028,.21,y-foot);
           c=mix(vec3(.023,.033,.039),vec3(.087,.119,.135),caustic*.59+.33*low);
           c+=ice*stripe(side,.69,.095)*(.017+.045*key);
-          c+=b*ice*(.153+.105*caustic);
-          c*=1.-.66*stripe(y,fill-.013,.007);
+          if(variant==1.||variant==3.)c+=vec3(.068,.04,.002)*(.5+.6*caustic);
+          c*=exp(-vec3(.35,.23,.17)*path);
+          c+=transmitted*(.23+.40*edge)*path;
+          c*=1.-.63*stripe(lip,-.008,.004);
           c+=ice*(.072*low+.27*edgeLine(y,foot+.022,.006));
           c+=env*(.055+skim*.51)+narrow*.36;
-          c+=vec3(.83,.88,.92)*(.52*edgeLine(y,fill,.002)+.09*stripe(y,fill,.007));
+          c+=pearl*(.82*glint+.10*stripe(lip,0.,.006))*(.68+.49*edge);
           c+=pearl*(.35*key+.06)*facing;
-          alpha=clamp(.45+.38*edge+facing*.7+b*.23,.32,.93);
+          alpha=clamp(.45+.38*edge+facing*.7,.32,.93);
         }else{
           // Outer wall. Radiance is supplied premultiplied so the bright edges can
           // exceed paper white without obscuring the contents of the flacon.
@@ -239,7 +416,8 @@ function buildBottle(THREE, i) {
           c+=face*ice*(.023+.035*key)*stripe(side,.845,.08);
           c+=face*ice*(.43*edgeLine(side,.896,.008)+.20*edgeLine(side,.947,.016));
           c+=face*ice*(.011*stripe(x,.08+t,.067)+.041*stripe(waved,foot,.022));
-          c+=pearl*(.1+.12*key)*edgeLine(y,fill,.0018);
+          c+=ice*(.04+.12*key+.08*lit)*stripe(level,.002,.006);
+          c+=vec3(.05,.19,.44)*stripe(level,-.012,.021)*(.1+.48*edge)*lit;
           c+=ice*.15*stripe(a,.017,.044);
           // Subtle dispersion along moving highlights in room coordinates.
           float ribbon=dot(roomRay,normalize(vec3(.32,.88,-.49)))+.075*sin(10.*y+5.*x+t);
@@ -249,7 +427,7 @@ function buildBottle(THREE, i) {
           c+=vec3(.18,.49,.92)*edgeLine(a,.61,.017)*glimmer*.39;
           c+=ice*edgeLine(ribbon,-.78,.045)*(.016+.5*sq(edge));
           alpha=clamp(.084+.22*k+.4*skim+.14*footGlow,.06,.85);
-          gl_FragColor=vec4(finish(c),alpha);
+          gl_FragColor=vec4(finish(c+trace),alpha);
           return;
         }
       }else if(role<4.5){
@@ -260,44 +438,33 @@ function buildBottle(THREE, i) {
         float lid=step(.682,y);
         float highlight=0.;
         if(sweep>=0.){
-          float maxX=role>7.5?.103:variant==1.?.176:variant==2.?.208:.10;
+          float maxX=variant==2.?.135:variant==3.?.115:.10;
           float q=(x+.36*(y-.842))/maxX;
           float center=mix(-1.52,1.52,sweep);
           highlight=(.99*stripe(q,center,.074)+.23*stripe(q,center,.35))*lid;
         }
         if(role<5.5){
           c=env*.86+ice*.068;
-          if(variant==2.&&y>.714){
-            float h=dot(N,normalize(vec3(.09,.99,.25)));
-            float w=dot(N,normalize(vec3(.68,.49,.61)));
-            float v=dot(N,normalize(vec3(-.52,.49,.70)));
-            c=ice*(.027+.053*smoothstep(-.47,.16,h)+.36*smoothstep(.1,.92,h));
-            c+=ice*(.22*stripe(h,.36,.185)+.086*stripe(h,-.64,.091));
-            c+=pearl*(.29*stripe(h,.57,.09)+1.58*pow(max(v,0.),152.));
-            c+=ice*(1.07*pow(max(w,0.),20.)+1.28*pow(max(w,0.),120.));
-            c*=1.-.72*stripe(h,-.12,.086);
-            c*=1.-.84*stripe(h,.049,.268);
-            c+=env*.37+ice*.33*sq(edge);
+          if(variant==3.&&y>.77){
+            // A turned aluminium cap with a broad satin reflection.
+            c=ice*(.112+.29*stripe(N.x,-.42,.39)+.06*N.y);
+            c+=studio(R,.18)*.41+pearl*.23*stripe(N.x,.68,.15);
+            c*=1.+grain()*.105+.019*sin(y*660.);
           }
         }else if(role<6.5){
           c=env*vec3(1.,.86,.7)+vec3(.08,.063,.048);
-        }else if(role<7.5){
-          float front=.13+.78*abs(N.z);
-          c=ice*front*(.16+.22*smoothstep(-.165,.165,x)+.18*stripe(y,.976,.061));
-          c+=pearl*.084*stripe(x,-.064,.14)+studio(R,.1)*.25;
-          c+=ice*.49*edgeLine(abs(x),.169,.002);
-          c+=pearl*.44*edgeLine(y,.997,.002);
-          c+=grain()*.025;
+        }else if(variant==2.){
+          c=lacquer(P,N,V,role>7.5);
         }else{
           // Dark lacquer with black flags and a cool, thin edge.
-          c=role>8.5?vec3(.002,.008,.024):vec3(.001,.0019,.0036);
+          c=vec3(.001,.0019,.0036);
           c+=ice*sq(edge)*.048+env*env*ice*(.23+.88*abs(N.y));
           c+=ice*(.45*edgeLine(N.x,.619,.022)+.19*edgeLine(N.x,.794,.036));
           c+=pearl*.10*edgeLine(N.x,-.83,.021);
           c+=ice*.43*edgeLine(y,.996,.0019);
           c+=pearl*.14*edgeLine(y,.749,.0019);
         }
-        c+=pearl*highlight*(.28+.84*edge+.64*abs(N.y));
+        c+=pearl*highlight*(.28+.84*edge+.64*abs(N.y))+trace;
         c+=ice*(.52*edgeLine(a,.15,.043)+.29*edgeLine(a,.04,.02));
       }
       gl_FragColor=vec4(finish(c),alpha);
@@ -312,7 +479,7 @@ function buildBottle(THREE, i) {
     return m
   }
   const back=material(0),inner=material(1),liquid=material(2),glass=material(3),stem=material(4)
-  const silver=material(5),gold=material(6),satin=material(7),black=material(8),navy=material(9)
+  const silver=material(5),brass=material(6),enamel=material(7),black=material(8)
   function ink(texture){
     return new T.ShaderMaterial({side:T.DoubleSide,uniforms:{...U,paper:{value:texture}},vertexShader:vert,fragmentShader:shared+`
       uniform sampler2D paper;
@@ -323,19 +490,18 @@ function buildBottle(THREE, i) {
         float u=vUV.x*.82+vUV.y*.18;
         float wash=.39+.152*u-.11*n.x;
         float gloss=stripe(u,.82+.03*sin(clockSec*.7),.07);
-        if(variant==1.)wash*=.82+.26*gloss;
+        if(variant==1.)wash*=1.16+.26*gloss;
         vec3 c=base.rgb*vec3(.918,.941,1.03)*wash+vec3(.0034);
         c+=ice*gloss*.028;
-        if(variant==2.)c=vec3(.005,.007,.009)+base.rgb*.05;
+        if(variant==2.)c=base.rgb*(.49+.24*gloss+.10*grain())+pearl*.018*gloss;
         if(!gl_FrontFacing){
            // Frosted reverse of the actual printed label, seen through the liquid.
            c=vec3(.134,.162,.186)*(.86+.29*u+.21*gloss)+.045*base.rgb;
-           if(variant==2.)c*=.31;
         }
         gl_FragColor=vec4(finish(c),1.);
       }`})
   }
-  g.name = ['Tam Dao','Late Autumn','Bottari','Oolang Infini'][index]
+  g.name = products[index].name
   const put = (part,geo,mat) => {
     const m = new T.Mesh(geo,mat)
     m.name = g.name + ' / ' + part
@@ -379,6 +545,12 @@ function buildBottle(THREE, i) {
       }
     }
     if(m===glass)put('rear wall',geom,back)
+    if(m===inner){
+      // The full inner wall is the liquid boundary for all orientations.
+      const volume=geom.clone().scale(.978,.974,.978).translate(0,.0095,0)
+      g.userData.setLiquid=liquidMotion(T,g,volume,U.surface,index===1?.579:.565)
+      put('liquid',volume,liquid)
+    }
     return put(part,geom,m)
   }
   function ring(part,m,lo,hi,r,b=.003,steps=10) {
@@ -395,7 +567,7 @@ function buildBottle(THREE, i) {
   // Label art is typeset locally and printed on the front glass with an alpha cutout.
   function label(w,h,y,z,fn,wrap=0) {
     const c=document.createElement('canvas')
-    const density=index===2?1:1.5
+    const density=1.5
     c.width=768*density; c.height=Math.round(c.width*h/w)
     const ctx=c.getContext('2d'), dark='#0d1118', light='#fbf7f1'
     ctx.translate(c.width/2,c.height/2)
@@ -422,7 +594,8 @@ function buildBottle(THREE, i) {
     const mesh=put('edition label',geo,mat)
     mesh.position.set(0,y,z)
   }
-  if(index===0) {
+  if(index===0||index===4) {
+    const fig=index===4
     vessel('oval flacon',glass,[
       [0,0],[0,.117,.068,.044],[.006,.139,.079,.045],[.024,.171,.101,.052],
       [.055,.209,.112,.063],[.096,.239,.12,.072],[.151,.265,.129,.08],
@@ -431,18 +604,12 @@ function buildBottle(THREE, i) {
       [.655,.228,.123,.074],[.689,.191,.109,.06],[.712,.159,.094,.05],
       [.722,.137,.088,.04],[.724,.121,.085,.04],[.725,0]
     ],13)
-    vessel('sandalwood chamber',inner,[
+    vessel('oval chamber',inner,[
       [.043,0],[.043,.118,.069,.041],[.055,.15,.084,.046],[.088,.19,.094,.049],
       [.153,.23,.10,.061],[.23,.25,.108,.071],[.30,.258,.112,.076],[.439,.258,.112,.076],
       [.527,.248,.107,.072],[.568,.238,.104,.07],[.61,.219,.101,.068],
       [.656,.183,.087,.059],[.684,.139,.072,.054],[.69,0]
     ],13)
-    vessel('sandalwood',liquid,[
-      [.048,0],[.048,.116,.067,.04],[.062,.145,.08,.045],[.095,.186,.09,.047],
-      [.159,.226,.097,.057],[.227,.247,.103,.066],[.303,.254,.108,.074],
-      [.431,.254,.108,.074],[.527,.244,.103,.069],[.564,.235,.1,.068],
-      [.566,.235,.1,.068],[.563,.226,.098,.066],[.563,0]
-    ])
     vessel('black stopper',black,[[.657,0],[.657,.11,.052,.014],[.664,.119,.062,.02],
       [.713,.119,.062,.02],[.72,.113,.06,.015],[.72,0]],7)
     ring('collar',black,.713,.755,.081,.004)
@@ -462,8 +629,39 @@ function buildBottle(THREE, i) {
         }
       }
       arc('·   d i p t y q u e   ·',-.87,.87)
-      arc('·  T A M    D A O  ·',4.18,2.10)
+      arc(fig?'· P H I L O S Y K O S ·':'·  T A M    D A O  ·',4.18,2.10)
       ctx.save();ctx.beginPath();ctx.ellipse(0,0,249,333,0,0,tau);ctx.clip()
+      if(fig){
+        // Draw the veins and lobes of the fig leaves inside the oval.
+        ctx.strokeStyle=light;ctx.lineJoin='round'
+        for(const [x,y,angle,scale] of [[-82,16,-.91,.87],[42,-48,.57,1.15],[65,156,2.14,.95],[-49,106,3.55,.94]]){
+          ctx.save();ctx.translate(x,y);ctx.rotate(angle);ctx.scale(scale,scale)
+          ctx.lineWidth=5
+          ctx.beginPath();ctx.moveTo(0,0)
+          for(const side of [1,-1]){
+            ctx.bezierCurveTo(115*side,19,144*side,-58,70*side,-55)
+            ctx.bezierCurveTo(151*side,-126,101*side,-183,38*side,-99)
+            ctx.bezierCurveTo(81*side,-211,25*side,-233,0,-265)
+            ctx.moveTo(0,0)
+          }
+          ctx.stroke()
+          ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(0,23);ctx.lineTo(0,-259)
+          for(const side of [1,-1]){
+            ctx.moveTo(0,1);ctx.lineTo(105*side,-26)
+            ctx.moveTo(0,-8);ctx.quadraticCurveTo(62*side,-69,106*side,-135)
+            for(let n=0;n<8;n++){
+              ctx.moveTo(0,-91-18*n);ctx.lineTo((50-n*3)*side,-129-17*n)
+            }
+          }
+          ctx.stroke();ctx.restore()
+        }
+        ctx.restore()
+        for(const [line,y] of [['PHI',-126],['LOS',0],['YKOS',126]]){
+          ctx.font='bold 127px Georgia';ctx.lineWidth=14;ctx.strokeStyle=dark
+          ctx.strokeText(line,0,y);type(line,127,y,'Georgia',light,0,'bold')
+        }
+        return
+      }
       // Hand-drawn needles of cedar around the lettering.
       for(let k=0;k<19;k++){
         ctx.save();ctx.rotate(k*tau/19);ctx.translate(0,-210)
@@ -482,104 +680,117 @@ function buildBottle(THREE, i) {
       }
     })
   } else if(index===1) {
-    vessel('cut crystal',glass,[
-      [0,0],[0,.229,.153,.016],[.003,.237,.161,.02],[.01,.243,.167,.024],
-      [.028,.245,.169,.024],[.628,.245,.169,.024],[.652,.243,.167,.023],
-      [.664,.238,.162,.019],[.672,.228,.152,.016],[.677,.19,.124,.016],
-      [.682,.079,.075,.05],[.682,0]
-    ])
-    vessel('orange chamber',inner,[
-      [.088,0],[.088,.166,.086,.044],[.096,.19,.113,.054],[.117,.197,.123,.06],
-      [.181,.202,.125,.06],[.60,.202,.125,.06],[.629,.193,.12,.056],
-      [.649,.173,.109,.052],[.652,.098,.082,.047],[.653,0]
-    ])
-    vessel('bitter orange',liquid,[
-      [.096,0],[.096,.151,.082,.042],[.104,.182,.11,.055],[.123,.191,.117,.058],
-      [.181,.196,.119,.058],[.505,.196,.119,.058],[.508,.196,.119,.058],
-      [.506,.189,.111,.055],[.506,0]
-    ])
-    tube(.105,.665,-.061)
-    ring('collar',silver,.665,.711,.077,.004)
-    vessel('satin metal cap',satin,[
-      [.699,0],[.699,.15,.116,.004],[.701,.16,.13,.005],
-      [.71,.167,.141,.006],[.726,.17,.147,.006],[.743,.171,.15,.005],
-      [.989,.171,.15,.005],[.997,.17,.149,.005],[1,.166,.145,.004],[1,0]
-    ],6)
-    label(.375,.245,.485,.1705,(ctx,type,dark,light,h)=>{
-      const grad=ctx.createLinearGradient(-395,-150,360,80)
-      grad.addColorStop(0,'#b6b4b3');grad.addColorStop(.3,'#f6efec')
-      grad.addColorStop(.77,'#d8d3d1');grad.addColorStop(1,'#b6b6b7')
-      ctx.fillStyle=grad; ctx.fillRect(-384,-h/2,768,h)
-      ctx.strokeStyle=light;ctx.lineWidth=4;ctx.strokeRect(-379,-h/2+5,758,h-10)
-      type('TAMBURINS',95,-117,'Arial',dark,0,'bold')
-      type('LATE AUTUMN',55,100,'Arial')
-    })
+    vessel('straight-sided cologne',glass,[
+      [0,0],[0,.217],[.003,.228],[.01,.236],[.022,.239],[.659,.239],
+      [.676,.238],[.691,.232],[.703,.221],[.711,.204],[.716,.161],
+      [.719,.085],[.745,.077],[.745,0]
+    ],16)
+    vessel('cologne chamber',inner,[
+      [.058,0],[.058,.17],[.061,.192],[.069,.205],[.081,.212],[.104,.214],
+      [.646,.214],[.666,.212],[.679,.201],[.688,.175],[.692,.07],[.694,0]
+    ],15)
+    tube(.078,.708,-.097)
+    ring('neck',silver,.715,.741,.075,.002)
+    ring('lacquered collar',black,.73,.767,.087,.004)
+    ring('black cylinder',black,.747,.998,.107,.005,16)
+    ring('flat top',black,.996,1,.102,.001,16)
+    label(.619,.357,.355,.241,(ctx,type,dark,light,h)=>{
+      ctx.fillStyle='#0b090a';ctx.fillRect(-384,-h/2,768,h)
+      type('Dominique Ropion',44,-146,'Arial',light,0,'bold')
+      type('COLOGNE INDELEBILE',44,-72,'Arial','#ff352c',0,'bold')
+      type('ÉDITIONS DE PARFUMS',29,114,'Arial',light)
+      type('FRÉDÉRIC MALLE',51,157,'Arial',light,0,'bold')
+    },.241)
   } else if(index===2) {
-    vessel('travel flacon',glass,[
-      [0,0],[0,.107,.096,.014],[.005,.118,.105,.015],[.014,.12,.107,.016],
-      [.655,.12,.107,.016],[.674,.117,.104,.015],[.683,.11,.097,.014],
-      [.694,.083,.079,.032],[.7,.071,.068,.057],[.7,0]
-    ])
-    vessel('moss chamber',inner,[
-      [.068,0],[.07,.038,.042,.038],[.082,.06,.059,.055],[.12,.074,.07,.065],
-      [.195,.084,.08,.07],[.382,.088,.083,.073],[.61,.097,.09,.074],
-      [.641,.094,.088,.074],[.669,.079,.075,.064],[.68,0]
-    ])
-    vessel('moss',liquid,[
-      [.075,0],[.077,.035,.04,.035],[.088,.054,.055,.05],[.125,.068,.066,.06],
-      [.197,.078,.075,.066],[.382,.083,.079,.069],[.588,.093,.084,.07],
-      [.592,.093,.084,.07],[.589,.087,.082,.07],[.589,0]
-    ])
-    tube(.083,.667,.032)
-    ring('collar',silver,.682,.731,.066,.004)
-    ring('spacer',black,.712,.728,.082,.002)
-    const egg=[]
-    for(let k=0;k<=26;k++){
-      const a=-1.175+(Math.PI/2+1.175)*k/26, s=Math.sin(a)
-      egg.push([.853+.147*s,.217*Math.cos(a)*(1-.05*s),.19*Math.cos(a)])
-    }
-    egg.unshift([egg[0][0],0])
-    vessel('quicksilver pebble',silver,egg,15)
-    label(.104,.433,.36,.1085,(ctx,type,dark,light,h)=>{
-      ctx.rotate(-Math.PI/2)
-      type('TAMBURINS',484,-113,'Arial',dark,0,'bold')
-      type('BOTTARI',231,243,'Arial',dark,0,'bold')
+    vessel('black enamel flask',enamel,[
+      [0,0],[0,.305,.093,.016],[.004,.32,.109,.019],[.013,.332,.121,.026],
+      [.033,.337,.126,.029],[.614,.337,.126,.029],[.642,.335,.124,.029],
+      [.662,.327,.117,.028],[.678,.311,.105,.026],[.687,.282,.093,.022],
+      [.691,.122,.077,.052],[.702,.089,.076,.071],[.704,0]
+    ],10)
+    ring('shoulder',black,.687,.714,.094,.005)
+    ring('spray collar',black,.711,.741,.087,.003)
+    ring('enamel cap',black,.723,.999,.135,.008,16)
+    ring('cap bevel',black,.998,1,.127,.001,16)
+    const plate=vessel('brass nameplate',brass,[
+      [.207,0,0],[.207,.238,.004,.002],[.212,.244,.005,.002],
+      [.475,.244,.005,.002],[.480,.238,.004,.002],[.480,0,0]
+    ],4)
+    plate.position.z=.128
+    label(.474,.256,.3435,.134,(ctx,type,dark,light,h)=>{
+      const metal=ctx.createLinearGradient(-310,180,340,-160)
+      for(const [x,col] of [[0,'#b49d74'],[.35,'#e8d1a0'],[.75,'#cbb489'],[1,'#f7e5bf']])metal.addColorStop(x,col)
+      ctx.fillStyle=metal;ctx.fillRect(-384,-h/2,768,h)
+      ctx.fillStyle='rgba(76,52,32,.10)'
+      for(let j=0;j<h;j+=2)ctx.fillRect(-384,j-h/2,768,Math.cos(j*37)*.4+.55)
+      const stamp=(word,size,y)=>{
+        type(word,size,y+3,'Courier New',light,2,'bold')
+        type(word,size,y,'Courier New','#342d21',0,'bold')
+      }
+      stamp('SUMMER OF 84',84,-88)
+      stamp('BY',47,4)
+      stamp('KEROSENE',82,93)
     })
-  } else {
-    vessel('cologne',glass,[
-      [0,0],[0,.189],[.004,.205],[.01,.213],[.019,.217],[.032,.218],
-      [.597,.218],[.633,.216],[.657,.209],[.681,.199],[.703,.18],[.722,.151],
-      [.737,.118],[.744,.09],[.751,.076],[.766,.074],[.768,0]
-    ],13)
-    vessel('tea chamber',inner,[
-      [.044,0],[.044,.136],[.048,.165],[.062,.183],[.091,.19],
-      [.592,.19],[.625,.187],[.656,.179],[.687,.145],[.716,.096],[.721,0]
-    ],12)
-    vessel('tea',liquid,[
-      [.051,0],[.051,.131],[.054,.157],[.067,.177],[.095,.184],
-      [.539,.184],[.544,.184],[.547,.183],[.544,.174],[.544,0]
-    ],12)
-    tube(.066,.74,.111)
-    ring('collar',silver,.746,.79,.079,.004)
-    ring('ferrule',gold,.771,.796,.091,.003)
-    ring('leather cap',navy,.786,1,.104,.009,14)
-    ring('edging',navy,.797,.802,.1047,.001)
-    ring('crown seam',navy,.974,.978,.1045,.001)
-    label(.428,.338,.377,.2198,(ctx,type,dark,light,h)=>{
-      const blue='#182f49'
-      ctx.fillStyle=light;ctx.fillRect(-384,-h/2,768,h)
-      ctx.strokeStyle=blue;ctx.lineWidth=5;ctx.strokeRect(-370,-h/2+15,740,h-30)
-      ctx.lineWidth=1.8;ctx.strokeRect(-357,-h/2+28,714,h-56)
-      type('Atelier',91,-147,'Georgia',blue)
-      type('Cologne',94,-65,'Georgia',blue)
-      type('Oolang Infini',80,134,'Georgia',blue,0,'italic')
-    },.2198)
+  } else if(index===3) {
+    vessel('apothecary bottle',glass,[
+      [0,0],[0,.224],[.004,.238],[.012,.246],[.025,.25],[.046,.251],
+      [.596,.251],[.629,.249],[.652,.243],[.671,.232],[.689,.214],
+      [.704,.189],[.719,.148],[.728,.105],[.74,.086],[.753,.081],[.756,0]
+    ],16)
+    vessel('santal chamber',inner,[
+      [.051,0],[.051,.161],[.057,.202],[.069,.216],[.095,.222],
+      [.598,.222],[.629,.219],[.652,.207],[.671,.187],[.694,.146],[.719,.073],[.719,0]
+    ],15)
+    tube(.073,.742,.121)
+    ring('polished neck',silver,.746,.803,.082,.003)
+    ring('gasket',black,.78,.791,.093,.002)
+    ring('aluminium cap',silver,.789,.998,.115,.004,16)
+    ring('rolled edge',silver,.791,.799,.116,.001,16)
+    ring('crown',silver,.996,1,.11,.001,16)
+    label(.752,.362,.346,.253,(ctx,type,dark,light,h)=>{
+      ctx.fillStyle='#f8f4e8';ctx.fillRect(-384,-h/2,768,h)
+      ctx.fillStyle=dark;ctx.fillRect(-384,-60,768,3)
+      const mono='Courier New'
+      type('SANTAL 33',78,-117,mono,dark,-72,'bold')
+      type('100 ml',33,-117,mono,dark,211,'bold')
+      type('eau de parfum / natural spray',28,-27,mono,dark,0,'bold')
+      type('Compounded in our lab',30,36,mono,dark,-48,'bold')
+      type('For: Catherine',32,81,mono,dark,-99,'bold')
+      type('LE LABO   •   NEW YORK',29,142,mono,dark,0,'bold')
+    },.253)
   }
   for(const mesh of g.children)mesh.position.y-=.5
   return g
 }
 const $=id=>document.getElementById(id)
-const productNames=[['Diptyque','Tam Dao'],['Tamburins','Late Autumn'],['Tamburins','Bottari'],['Atelier Cologne','Oolang Infini']]
+// Each composition gives centre x/y, height in viewport heights, maximum
+// height in viewport widths and roll. Profiles are [y, half width, half depth].
+const diptyqueProfile=[[-.49,.146,.08],[-.38,.25,.126],[-.14,.29,.14],[.057,.276,.134],[.19,.19,.11],[.23,.11,.079],[.5,.093,.093]]
+const products=[
+  {brand:'Diptyque',name:'Tam Dao',
+   wide:[.174,.568,.557,.397,.018],tall:[.242,.504,.301,.631,.02],
+   depth:-1.56,tilt:[.035,.091],amplitude:.0045,period:7.4,phase:0,
+   profile:diptyqueProfile,roundFrom:.21,labelOffset:.136},
+  {brand:'Frédéric Malle',name:'Cologne Indélébile',
+   wide:[.356,.248,.363,.284,-2.878],tall:[.326,.199,.207,.46,-2.865],
+   depth:1.22,tilt:[-.088,.114],amplitude:.011,period:9.2,phase:1.7,
+   profile:[[-.5,.22,.22],[-.48,.239,.239],[.167,.239,.239],[.209,.209,.209],[.23,.107,.107],[.5,.107,.107]],
+   roundFrom:-1,labelOffset:.145},
+  {brand:'Kerosene',name:'Summer of 84',
+   wide:[.458,.695,.405,.308,-.47],tall:[.726,.351,.213,.425,-.377],
+   depth:.63,tilt:[.049,-.161],amplitude:.0075,period:8.1,phase:3.6,
+   profile:[[-.5,.313,.104],[-.47,.337,.126],[.131,.337,.126],[.182,.309,.106],[.214,.135,.135],[.5,.135,.135]],
+   roundFrom:.197,labelOffset:.157},
+  {brand:'LE LABO',name:'Santal 33',
+   wide:[.649,.296,.416,.312,.532],tall:[.295,.806,.227,.478,.385],
+   depth:.14,tilt:[-.018,.076],amplitude:.009,period:10.3,phase:5.1,
+   profile:[[-.5,.238,.238],[-.47,.251,.251],[.123,.251,.251],[.191,.207,.207],[.247,.09,.09],[.5,.115,.115]],
+   roundFrom:-1,labelOffset:.154},
+  {brand:'Diptyque',name:'Philosykos',
+   wide:[.827,.634,.477,.337,-.283],tall:[.727,.686,.261,.532,-.235],
+   depth:-.73,tilt:[.05,-.115],amplitude:.006,period:8.8,phase:2.65,
+   profile:diptyqueProfile,roundFrom:.21,labelOffset:.136}
+]
 const limit=(job,n)=>Promise.race([job,new Promise((_,fail)=>setTimeout(()=>fail(Error('timeout')),n))])
 const online=Promise.all([import('three'),import('three/addons/geometries/RoundedBoxGeometry.js')]).then(([THREE,box])=>({THREE,...box}))
 const asset=limit(Promise.all([import('three/addons/loaders/GLTFLoader.js'),fetch('https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260929_212926_92423081-b0e4-4f5a-b650-14af6c05c058.glb').then(r=>{if(!r.ok)throw Error('GLB');return r.arrayBuffer()})])
@@ -602,7 +813,8 @@ async function run(){
  const mobile=matchMedia('(pointer:coarse)').matches||/Android|iPhone|iPad/.test(navigator.userAgent)
  const motion=matchMedia('(prefers-reduced-motion: reduce)')
  let W,H,ar,portrait,dpr,a,px=0,py=0,mx=0,my=0
- let T=0,clock=0,dir=0,selection=-1,F=0,fd=0,state='INTRO', ready=false, fLength=1.44
+ const fLength=2.4
+ let T=0,clock=0,dir=0,selection=-1,F=0,fd=0,state='INTRO',ready=false,shot=null
  let low=motion.matches
  const target=(depth=true)=>new C.WebGLRenderTarget(1,1,{type:hasHDR?C.HalfFloatType:C.UnsignedByteType,depthBuffer:depth,stencilBuffer:false,minFilter:C.LinearFilter,magFilter:C.LinearFilter,colorSpace:C.LinearSRGBColorSpace})
  // Reuse the two HDR buffers after each pass finishes reading its input.
@@ -875,11 +1087,29 @@ async function run(){
    pass(rtGlass,front,inFront)
  }
  const focusLens=U(new C.Vector4(.5,.5,.16,0))
+ const shotDetail=U(new C.Vector4())
+ // Reuse the entry buffer for depth of field, then paint the product in focus.
+ const depthPass=screen(shader({uScene:U(rtBack.texture),uFocus:focusLens,uAspect:base.uAspect},`
+ varying vec2 vUv;
+ uniform sampler2D uScene;
+ uniform vec4 uFocus;
+ uniform float uAspect;
+ void main(){
+   vec3 c=texture2D(uScene,vUv).rgb;
+   float amount=smoothstep(0.,.72,uFocus.w)*(1.-smoothstep(.78,1.,uFocus.w));
+   vec2 radius=vec2(1./uAspect,1.)*.009*amount;
+   for(int i=0;i<12;i++){
+     float j=float(i)+.5;
+     vec2 d=vec2(cos(2.4*j),sin(2.4*j))*sqrt(j/12.);
+     c+=texture2D(uScene,vUv+radius*d).rgb;
+   }
+   gl_FragColor=vec4(c/13.,1.);
+ }`))
  const present=screen(shader({...base,uFocus:focusLens,uGlass:U(rtGlass.texture),uGallery:U(rtRoom.texture),uPixel:U(new C.Vector2()),uReveal:U(0)},common+`
  varying vec2 vUv;
  uniform sampler2D uGlass,uGallery;
  uniform float uReveal;
-uniform vec4 uFocus;
+uniform vec4 uFocus,uDetail;
  uniform vec2 uPixel;
  float film(vec2 p){vec3 q=fract(vec3(p.xyx)*vec3(.1031,.11369,.13787));q+=dot(q,q.yzx+19.19);return fract((q.x+q.y)*q.z)-.5;}
  vec3 bloomTap(sampler2D src,vec2 uv){
@@ -895,19 +1125,6 @@ uniform vec4 uFocus;
      halo+=bloomTap(src,uv+d);
    }
    vec3 result=c+halo*.040;
-   if(uFocus.w>0.001){
-     vec2 offset=(uv-uFocus.xy)*vec2(uAspect,1.);
-     float blur=smoothstep(uFocus.z*.9,uFocus.z*1.3,length(offset))*uFocus.w;
-     if(blur>.01){
-       vec3 farColor=c;
-       for(int i=0;i<10;i++){
-          float j=float(i);
-          vec2 disk=vec2(cos(2.4*j),sin(2.4*j))*sqrt(.12+j*.1);
-          farColor+=texture2D(src,uv+disk*uPixel*(1.9*blur)).rgb;
-       }
-       result=mix(result,farColor/11.+halo*.019,blur);
-     }
-   }
    return result;
  }
  void main(){
@@ -926,6 +1143,28 @@ uniform vec4 uFocus;
      c=mix(imageView(uGlass,vUv),imageView(uGallery,uv),uReveal);
    }
    vec2 q=vUv-.5;
+   if(uDetail.x>0.){
+     float t=uDetail.x;
+     float h=uFocus.z;
+     vec2 light=(vUv-uDetail.zw)*vec2(uAspect,1.);
+     float flare=exp(-540.*abs(light.x)-61.*abs(light.y))+exp(-590.*abs(light.y)-49.*abs(light.x));
+     c+=ice*(flare+.28*exp(-51.*length(light)))*bell(t-.103,.073);
+     if(t>1.23){
+       float tail=smoothstep(1.23,1.95,t);
+       float y=uDetail.y;
+       vec2 p=vec2((vUv.x-uFocus.x)*uAspect,(vUv.y-y)*6.8)/h;
+       float r=length(p);
+       float arrival=smoothstep(1.34,2.38,t);
+       float ring=bell(r-(.16+.38*arrival),.019+.018*arrival)*(1.-arrival);
+       float delta=(y-vUv.y)/h;
+       if(delta>=0.&&delta<.105){
+         vec2 mirror=vec2(vUv.x,y+delta*h*(1.26+.12*ring));
+         c+=texture2D(uGallery,mirror).rgb*.19*(1.-smoothstep(0.,.105,delta))*tail;
+       }
+       float visible=max(smoothstep(-.006,.006,delta),smoothstep(.30,.39,abs(p.x)));
+       c+=ice*(.092*ring+.043*exp(-11.*dot(p,p)))*tail*visible;
+     }
+   }
    c*=1.-.4*dot(q,q);
    c=max(c,vec3(0.));
    c=min(c,vec3(.71))+.29*(1.-exp(-max(c-.71,vec3(0.))/.29));
@@ -935,10 +1174,12 @@ uniform vec4 uFocus;
    #include <colorspace_fragment>
  }`))
  // The wave wraps the whole room. Its long axis is longitude, measured around
- // the same world-space centre as the four flacons and the flying camera.
+ // the same world-space centre as the flacons and the flying camera.
  const room=new C.Scene(),mirrorScene=new C.Scene()
  const surfU={...base,uSize:U(new C.Vector2()),uFoot:U(new C.Vector3()),uMirror:U(rtMirror.texture),uSweep:U(0),uDim:U(0),
   uEye:U(new C.Matrix4()),uTurn:U(0),uPitch:U(0),uGleam:U(0),uOrigin:U(new C.Vector3(0,0,-13.7))}
+ surfU.uFocus=focusLens
+ present.material.uniforms.uDetail=shotDetail
  const fogless=screen(shader(surfU,common+`
  varying vec2 vUv;
  uniform mat4 uEye;
@@ -1119,7 +1360,8 @@ uniform vec4 uFocus;
      }
      color+=vec3(.93,.96,1.)*bell(view.x-uFoot.x,.68*uFoot.z)*bell(delta,.0046)*.36;
    #endif
-   vec3 result=color*(1.-.21*uDim)*(1.+1.05*uSweep)*mix(vec3(1.),vec3(.68,1.,1.32),uGleam*.49);
+   float silver=mix(1.,.012,uDim)*(1.-smoothstep(.38,.72,view.x)*uDim*.96);
+   vec3 result=color*silver*(1.+1.05*uSweep)*mix(vec3(1.),vec3(.68,1.,1.32),uGleam*.49);
    float cover=smoothstep(.0,.022,r);
    #ifdef BANK
       cover*=smoothstep(.23,.68,s)*(1.-smoothstep(.58,.82,r))*(1.-smoothstep(1.2,1.36,s));
@@ -1134,87 +1376,130 @@ uniform vec4 uFocus;
  }
  flow(true);flow(true,1.905);flow(true,-2.27);flow(false)
  const group=new C.Group();room.add(group)
- const bottles=productNames.map((name,i)=>{
+ const bottles=products.map((product,i)=>{
    const body=buildBottle(C,i)
    group.add(body)
    const button=document.createElement('button')
    button.className='hit';button.disabled=true;button.hidden=true
-   button.setAttribute('aria-label',name.join(' · '))
+   button.setAttribute('aria-label',product.brand+' · '+product.name)
    button.onclick=e=>{if(e.detail===0)pick(i)}
    stage.insertBefore(button,scent)
-   return {body,button,anchor:new C.Vector3(),rest:new C.Quaternion(),drift:new C.Quaternion(),u:0,v:0,d:0,scale:1,
-     h:0,width:[.58,.49,.434,.436][i],angle:0,
-     amplitude:[.0045,.011,.0075,.009][i],period:[7.4,9.2,8.1,10.3][i],phase:[0,1.7,3.6,5.1][i]}
+   return {...product,body,button,hover:0,anchor:new C.Vector3(),rest:new C.Quaternion(),drift:new C.Quaternion(),
+     u:0,v:0,d:0,scale:1,h:0,width:2*Math.max(...product.profile.map(row=>row[1])),angle:0}
  })
  const reflection=bottles[0].body.clone()
  mirrorScene.add(reflection)
  const eyeDir=new C.Vector3(),aligned=new C.Quaternion(),unfold=new C.Quaternion(),axisZ=new C.Vector3(0,0,1)
  function layoutProducts(){
    // Fixed anchors, in world space. The lens is the only source of dolly parallax.
-   const coords=portrait?[[.24,.55,.324],[.34,.20,.236],[.65,.73,.26],[.75,.34,.265]]:
-       [[.212,.562,.574],[.408,.254,.403],[.566,.706,.502],[.781,.301,.478]]
    const spread=Math.min(1.13,ar*.706)
-   const depths=[trunk-1.56*spread,trunk+1.07*spread,trunk+.91*spread,trunk-.19*spread]
-   const angles=portrait?[.02,-2.84,-.664,.5]:[.018,-2.862,-.778,.616]
-   for(const [i,b] of bottles.entries()){
-      const [u,v,size]=coords[i],d=depths[i], h=2*d*halfFov
-      b.u=u;b.v=v;b.d=d;b.h=h;b.angle=angles[i]
-      const limitSize=portrait?[.687,.572,.529,.539][i]*ar:[.421,.286,.33,.323][i]*ar
-      b.scale=h*Math.min(size,limitSize)
+   for(const b of bottles){
+      const [u,v,size,maxWidth,roll]=portrait?b.tall:b.wide
+      const d=trunk+b.depth*spread, h=2*d*halfFov
+      b.u=u;b.v=v;b.d=d;b.h=h;b.angle=roll
+      b.scale=h*Math.min(size,maxWidth*ar)
       b.anchor.set((u-.5)*h*ar,(.5-v)*h,endZ-d)
       // The printed face is oriented toward the final viewpoint, then rolled around its own axis.
       eyeDir.set(-b.anchor.x,-b.anchor.y,d).normalize()
       aligned.setFromUnitVectors(axisZ,eyeDir)
-      b.rest.copy(aligned).multiply(unfold.setFromEuler(new C.Euler([.035,-.088,.049,-.018][i],[.091,.194,-.15,.076][i],b.angle,'ZXY')))
+      b.rest.copy(aligned).multiply(unfold.setFromEuler(new C.Euler(...b.tilt,roll,'ZXY')))
       b.body.scale.setScalar(b.scale)
-      outline(b,i)
+      outline(b)
    }
  }
  const actor=new C.Vector3(),center=new C.Vector3()
- function poseProducts(z){
-    const f=selection<0?0:ease(.15,.99,F)
+ // The camera dollies along its view axis. The bottle covers the rest of
+ // the distance on an arc, at its original world scale even when inverted.
+ const pickRay=new C.Vector3(),heroPoint=new C.Vector3(),heroEuler=new C.Euler()
+ const heroOrigin=new C.Vector3(),heroTurn=new C.Quaternion()
+ function composeShot(b,move,rise){
+    const p=pickRay.copy(b.body.position).sub(heroOrigin).applyQuaternion(invEye)
+    const startDepth=-p.z
+    const h0=b.scale/(2*halfFov*startDepth)
+    const h1=portrait?Math.min(.425,ar*.86):Math.min(.65,.494*ar/b.width)
+    const depth=b.scale/(2*halfFov*mix(h0,h1,move))
+    const homeX=.5+p.x/(startDepth*2*ar*halfFov)
+    const homeY=.5-p.y/(startDepth*2*halfFov)
+    const arch=4*move*(1-move)
+    const targetX=portrait?.5:.28,targetY=portrait?.322:.50
+    const u=mix(homeX,targetX,move)+arch*(.50-homeX)*.036
+    const breath=low?0:.0018*ease(1.7,2.4,F)*Math.sin((clock-shot.clock)*1.84)
+    const v=mix(homeY,targetY,move)+arch*(.5-homeY)*.17+breath
+    heroPoint.set((2*u-1)*depth*halfFov*ar,(1-2*v)*depth*halfFov,-depth)
+    // A fixed endpoint keeps slerp on one arc even from the rear of the room.
+    eyeDir.set((1-2*targetX)*halfFov*ar,(2*targetY-1)*halfFov,1).normalize()
+    focusNormal.setFromUnitVectors(axisZ,eyeDir).premultiply(camera.quaternion)
+    b.body.position.copy(heroPoint).applyMatrix4(camera.matrixWorld)
+    b.body.quaternion.slerp(focusNormal,rise)
+    const inspect=ease(1.24,2.31,F)
+    heroTurn.setFromEuler(heroEuler.set(orbit.pitch*inspect,-turn(orbit.yaw)*inspect,0,'YXZ'))
+    b.body.quaternion.multiply(heroTurn)
+ }
+ function poseProducts(z,dt=0){
     const near=bottles[selection]
+    const rise=ease(.2,1.2,F)
+    const move=1-Math.pow(1-ease(.39,2.08,F),1.48)
+    const dim=ease(.04,1.61,F)
     const bottleLight=low?1:ease(.265,1.25,-a-z)
-    positionLens(z,f,near)
-    trackFocus(near)
+    positionLens(z,move,near)
     for(const [i,b] of bottles.entries()){
-       const selected=i===selection,amt=selected?f:0
-       const c=low?0:clock*2*Math.PI/b.period,phi=b.phase
-       const amp=low?0:b.h*b.amplitude*(1.-.65*amt)
+       const selected=i===selection
+       const t=selected?mix(clock,shot.clock,ease(0,.13,F)):clock
+       const c=low?0:t*2*Math.PI/b.period,phi=b.phase
+       const amp=low?0:b.h*b.amplitude
        b.body.position.copy(b.anchor)
        b.body.position.x+=.4*amp*Math.cos(c*.86+phi)
        b.body.position.y+=amp*Math.sin(c+phi)
        b.body.position.z+=amp*.26*Math.sin(.7*c+phi*.9)
-       b.drift.setFromEuler(new C.Euler(.021*Math.sin(phi+c*.96),.033*Math.cos(phi+c*.74),.018*Math.sin(phi+c)))
+       b.drift.setFromEuler(new C.Euler(.021*Math.sin(phi+c*.96),.033*Math.cos(phi+c*.74),.018*Math.sin(phi+c)+.036*b.hover))
        b.body.quaternion.copy(b.rest)
        if(!low)b.body.quaternion.multiply(b.drift)
-       if(amt>0)b.body.quaternion.slerp(focusNormal,amt)
-       b.body.userData.setLight(clock,selected&&F<.31?F/.31:-1,bottleLight*(selected?1:1.-f*.34))
+       b.body.visible=selected||dim<1
+       if(selected)composeShot(b,move,rise)
+       else if(near){
+          // Let the foreground flacon clear the turning bottle's silhouette.
+          const away=b.u<near.u?-1:1
+          b.body.position.add(aim.set(away*.92*dim*ar,0,-3.6*dim).applyQuaternion(camera.quaternion))
+       }
+       b.body.userData.setLight(clock,selected&&F<.29?F/.29:-1,
+         bottleLight*(selected?1+.16*(1-rise):1-.991*Math.sqrt(dim)),selected?rise:0)
+       b.body.userData.setLiquid?.(dt,!low&&(selected||!near))
        center.copy(b.body.position).project(camera)
        b.eyeDepth=-viewPoint.copy(b.body.position).applyMatrix4(camera.matrixWorldInverse).z
        const height=magnify.factor*b.scale/(b.eyeDepth*2*halfFov)
        projectedTip.set(0,.36*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
        b.projectedAngle=Math.atan2((center.x-projectedTip.x)*ar,projectedTip.y-center.y)
        b.cx=(center.x+1)*.5;b.cy=(1-center.y)*.5;b.pxHeight=H*height
-       if(i===0){
+       if(selected){
+          focusLens.value.set(b.cx,1-b.cy,height,dim)
+          actor.set(0,-.518*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
+          const foot=(actor.y+1)*.5
+          actor.set(.088*b.scale,.37*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
+          shotDetail.value.set(F,foot,(actor.x+1)*.5,(actor.y+1)*.5)
+       }
+       if(i===0&&selection<0){
           actor.set(0,-.497*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
           surfU.uFoot.value.set((actor.x+1)*.5,(actor.y+1)*.5,height*.30/ar)
           reflection.position.copy(b.body.position)
           reflection.scale.copy(b.body.scale);reflection.quaternion.copy(b.body.quaternion)
        }
+       b.body.renderOrder=20000-Math.round(b.eyeDepth*100)
     }
-    // Transparent glass is composited from the farthest bottle to the nearest.
-    for(const b of bottles)b.body.renderOrder=20000-Math.round(b.eyeDepth*100)
-    surfU.uDim.value=f
+    surfU.uDim.value=dim
     surfU.uSweep.value=1.-ease(0,1.64,-z-a)
-    return f
  }
  function lights(reveal){
-    setRT(rtMirror);paint(mirrorScene)
-    setRT(rtRoom);paint(fogless)
+    const front=bottles[selection]?.body
+    const defocus=front&&F>0&&F<1.61
+    setRT(rtMirror)
+    if(!front||F<1.61)paint(mirrorScene)
+    setRT(defocus?rtBack:rtRoom);paint(fogless)
     group.visible=reveal>0
+    if(front)front.visible=false
     paint(room)
     group.visible=true
+    if(defocus){setRT(rtRoom);paint(depthPass)}
+    if(front){front.visible=true;paint(front)}
  }
 
  // Sparse suspended silver dust. A diffuse volume and two thinner swirls have
@@ -1251,6 +1536,7 @@ uniform vec4 uFocus;
      attribute vec4 aSpeck;
      uniform vec2 uSize;
      uniform float uTime,uGleam,uDim,uAspect;
+     uniform vec4 uFocus;
      uniform vec3 uOrigin,uView;
      varying vec4 tint;
      void main(){
@@ -1262,13 +1548,16 @@ uniform vec4 uFocus;
        point.xz=mat2(cos(a),sin(a),-sin(a),cos(a))*point.xz;
        vec4 v=viewMatrix*vec4(point+uOrigin,1.);
        gl_Position=projectionMatrix*v;
+        vec2 offset=(uFocus.xy*2.-1.)*gl_Position.w-gl_Position.xy;
+        float dist=length(offset*vec2(uAspect,1.))/max(.01,gl_Position.w);
+        gl_Position.xy+=offset*(.47*sqrt(uDim)*(1.-smoothstep(.23,.97,dist)));
        float d=max(.01,-v.z);
        float bokeh=1.-smoothstep(2.5,8.1,d);
        float pSize=(.0039+.0056*aSpeck.z)*clamp(uSize.y,490.,2400.)*clamp(12./d,.67,1.92);
        gl_PointSize=clamp(pSize*sqrt(uView.x)*(1.+2.8*bokeh+.22*aSpeck.w),2.4,48.);
        float beam=.58+.37*sin(1.64*t+p+.33*position.y);
        float power=.077+.86*pow(aSpeck.y,3.6);
-       power*=(1.-.31*aSpeck.w)*beam*(.78+uGleam*.55)*(1.-.4*uDim);
+       power*=(1.-.31*aSpeck.w)*beam*(.78+uGleam*.55)*(1.-.65*uDim);
        power*=smoothstep(.65,3.,d)*(.7+.3*smoothstep(-1.,1.,position.y));
        tint=vec4(mix(vec3(.50,.77,1.),vec3(.93,.99,1.),aSpeck.z)*power,bokeh);
      }`,{transparent:true,depthTest:true,blending:C.AdditiveBlending})
@@ -1279,25 +1568,20 @@ uniform vec4 uFocus;
  const motes=silverDust();room.add(motes)
  // Orbit in world space around the perfume arrangement. One camera and one render loop.
  const trunk=8.1, roomCentre=new C.Vector3(0,0,endZ-trunk)
- const orbit={yaw:0,pitch:0,vx:0,vy:0,drag:null,glide:null,hover:1}
+ const newOrbit=()=>({yaw:0,pitch:0,vx:0,vy:0,drag:null,glide:null,hover:1})
+ let orbit=newOrbit()
  const circle=2*Math.PI, tiltLimit=.47
  const turn=a=>Math.atan2(Math.sin(a),Math.cos(a))
  const orbitEuler=new C.Euler(0,0,0,'YXZ'),invEye=new C.Quaternion()
  const viewPoint=new C.Vector3(),projectedTip=new C.Vector3(),aim=new C.Vector3()
  const focusNormal=new C.Quaternion()
- const profiles=[
-   [[-.49,.146,.08],[-.38,.25,.126],[-.14,.29,.14],[.057,.271,.13],[.19,.19,.11],[.23,.11,.079],[.5,.093,.093]],
-   [[-.5,.235,.16],[.15,.239,.161],[.21,.17,.14],[.5,.17,.145]],
-   [[-.5,.12,.10],[.176,.12,.108],[.27,.172,.15],[.351,.214,.19],[.45,.16,.13],[.5,.05,.05]],
-   [[-.495,.20,.20],[.102,.218,.218],[.21,.18,.18],[.25,.09,.09],[.5,.10,.10]]
- ]
  // A few points from the bottle profiles give the camera a continuous framing
  // distance when a shoulder or a cap would otherwise leave the picture.
- function outline(b,i){
+ function outline(b){
    b.bounds=[]
-   for(const [y,w,d] of profiles[i]){
+   for(const [y,w,d] of b.profile){
      for(let j=0;j<12;j++){
-       const phi=j/12*circle,round=i===3||i===2&&y>.22||i===0&&y>.21
+       const phi=j/12*circle,round=y>b.roundFrom
        const corner=n=>round?n:Math.sign(n)*Math.pow(Math.abs(n),.36)
        const pt=new C.Vector3(w*corner(Math.cos(phi)),y,d*corner(Math.sin(phi)))
        b.bounds.push(pt.multiplyScalar(b.scale).applyQuaternion(b.rest).add(b.anchor).sub(roomCentre))
@@ -1305,8 +1589,9 @@ uniform vec4 uFocus;
    }
  }
  function positionLens(z,focus,selected){
-    const mouse=low?0:orbit.hover*(1.-.58*focus)
-    const yaw=orbit.yaw+mx*.106*mouse,pitch=orbit.pitch-my*.061*mouse
+    const mouse=low?0:orbit.hover
+    const yaw=shot?shot.yaw:orbit.yaw+mx*.106*mouse
+    const pitch=shot?shot.pitch:orbit.pitch-my*.061*mouse
     camera.quaternion.setFromEuler(orbitEuler.set(-pitch,yaw,0,'YXZ'))
     invEye.copy(camera.quaternion).invert()
     let x=0,y=0,r=trunk+z-endZ
@@ -1325,15 +1610,11 @@ uniform vec4 uFocus;
       const reach=Math.max(right-x/tx,left+x/tx,top-y/ty,bottom+y/ty)
       r=Math.max(r,reach-.17)
     }
+    heroOrigin.set(x,y,r).applyQuaternion(camera.quaternion).add(roomCentre)
     if(selected){
       const p=aim.copy(selected.anchor).sub(roomCentre).applyQuaternion(invEye)
-      // Focus tracks the selected object, even when seen from behind.
       const distance=r-p.z
-      const desired=selected.scale/(2*halfFov*(portrait?.43:.625))
-      const dolly=clamp(distance-desired,.115*distance,.325*distance)
-      r-=dolly*focus
-      x+=(p.x-x)*focus*(portrait?.72:.64)
-      y+=(p.y-y)*focus*.61
+       r-=Math.min(1.45,distance*.18)*focus
     }
     camera.position.set(x,y,r).applyQuaternion(camera.quaternion).add(roomCentre)
     camera.updateMatrixWorld()
@@ -1393,8 +1674,10 @@ uniform vec4 uFocus;
    if(e.pointerType==='touch')return bottles.findIndex(b=>e.target===b.button)
    return -1
  }
+ let hoverIndex=-1
+ stage.addEventListener('pointerleave',()=>{hoverIndex=-1})
  function inRoom(){
-    return ready&&!stills&&!dir&&!paused&&T===duration&&!orbit.glide?.backward
+    return ready&&!stills&&!dir&&!fd&&!paused&&T===duration&&!orbit.glide?.backward
  }
  stage.addEventListener('pointerdown',e=>{
    if(!inRoom()||!e.isPrimary||e.button!==0||orbit.drag||back.contains(e.target)||restore.contains(e.target)||fd)return
@@ -1407,7 +1690,8 @@ uniform vec4 uFocus;
    if(!inRoom())return
    const d=orbit.drag
    if(!d){
-     if(e.pointerType==='mouse'&&!low&&!orbit.glide){
+      if(e.pointerType==='mouse'&&!low&&!orbit.glide&&!shot){
+        hoverIndex=objectAt(e)
        px=clamp(2*e.clientX/W-1,-1,1);py=clamp(2*e.clientY/H-1,-1,1)
        orbit.hover=1
      }
@@ -1418,7 +1702,7 @@ uniform vec4 uFocus;
    if(!d.moved){
      d.moved=true
      // Carry the transient hover into the orbit so the first drag pixel is continuous.
-     const v=low?0:orbit.hover*(1.-.58*(selection>=0?1:0))
+      const v=low||shot?0:orbit.hover
      orbit.yaw+=mx*.106*v;orbit.pitch-=my*.061*v
      px=py=mx=my=0;orbit.hover=0
      stage.classList.add('turning')
@@ -1467,7 +1751,7 @@ uniform vec4 uFocus;
  // A view window in the camera's full frustum. The renderer continues to draw
  // the cropped frustum at full output resolution and raycasting uses the same lens.
  const restore=$('restore'),readout=restore.querySelector('span')
- const magnify={factor:1,x:0,y:0,reset:null,following:null}
+ const magnify={factor:1,x:0,y:0,reset:null}
  const fingers=new Map()
  let pinch=null,mutedUntil=0
  function syncProjection(){
@@ -1481,11 +1765,9 @@ uniform vec4 uFocus;
    const z=clamp(factor,1,3),limit=1-1/z
    magnify.factor=z
    magnify.x=clamp(x,0,limit);magnify.y=clamp(y,0,limit)
-   if(z===1)magnify.following=null
    syncProjection()
  }
  function resetZoom(seconds=0){
-   magnify.following=null
    if(seconds>0&&magnify.factor>1&&!low){
      const {factor,x,y}=magnify
      magnify.reset={seconds,t:0,factor,x,y}
@@ -1512,27 +1794,8 @@ uniform vec4 uFocus;
       if(readout.textContent!==title)readout.textContent=title
    }
  }
- // Preserve the point under the fingers while the base camera moves in to
- // inspect the selected bottle. Following the anchor ignores ambient bobbing.
- function trackFocus(b){
-   if(!b||magnify.factor===1||magnify.reset){magnify.following=null;return}
-   const p=viewPoint.copy(b.anchor).applyMatrix4(camera.matrixWorldInverse)
-   const x=.5-p.x/(2*p.z*halfFov*ar),y=.5+p.y/(2*p.z*halfFov)
-   const last=magnify.following,z=magnify.factor
-   const f=ease(.15,.99,F)
-   if(last?.b===b){
-     // Ease towards the middle only on selection. Once settled, the user
-     // can freely pan over the label without an automatic recenter.
-     const nudge=fd>0&&!pinch?Math.max(0,f-last.f):0
-     const dx=x-last.x+nudge*last.offsetX,dy=y-last.y+nudge*last.offsetY
-     if(dx||dy)setZoom(z,magnify.x+dx,magnify.y+dy)
-     last.x=x;last.y=y;last.f=f
-   }else{
-     magnify.following={b,x,y,f,offsetX:x-magnify.x-.5/z,offsetY:y-magnify.y-.49/z}
-   }
- }
  function canMagnify(){
-   return ready&&!stills&&!paused&&!dir&&!orbit.glide?.backward&&(T===0||T===duration)
+   return ready&&!stills&&!paused&&!dir&&!fd&&!orbit.glide?.backward&&(T===0||T===duration)
  }
  function zoomAt(x,y,factor){
    const old=magnify.factor,z=clamp(factor,1,3)
@@ -1620,7 +1883,6 @@ uniform vec4 uFocus;
  const rotDelta=new C.Quaternion(),vel=new C.Vector2()
  spinner.quaternion.copy(initial)
  let lastTime=0,pressed=null,idleClock=0,rest=.7,reveal=0,paused=0,needsRender=true
- let stripW=180,stripH=56
  const htmlStatus=strip.querySelector('small'),label=strip.querySelector('b')
  // All widths use one track, so rotating the phone cannot change camera speed.
  // The times on the review keys are found from the two actual interface depths.
@@ -1663,7 +1925,6 @@ uniform vec4 uFocus;
    surfU.uSize.value.copy(buf)
    present.material.uniforms.uPixel.value.set(1/buf.x,1/buf.y)
    base.uAspect.value=ar
-   stripW=strip.offsetWidth;stripH=strip.offsetHeight
    layoutProducts()
    needsRender=true
    if(ready)render()
@@ -1676,7 +1937,7 @@ uniform vec4 uFocus;
    stage.classList.toggle("explore",gallery&&!stills)
    syncZoom()
    switchButton(enter,intro)
-   switchButton(back,gallery&&selection<0&&!stills)
+   switchButton(back,gallery&&!stills)
    for(const [i,b] of bottles.entries()){
       const can=gallery&&selection<0&&!stills
       switchButton(b.button,can)
@@ -1689,38 +1950,12 @@ uniform vec4 uFocus;
       s.width=width+'px';s.height=height+'px'
       s.transform='translate3d('+(b.cx*W-width/2)+'px,'+(b.cy*H-height/2)+'px,0) rotate('+(-b.projectedAngle)+'rad)'
    }
-   const paper=ease(.84,1.44,F)
-   if(!paper||selection<0){
-      scent.style.opacity='0';scent.setAttribute('aria-hidden','true')
-      return
-   }
-   const b=bottles[selection],side=b.paperSide
-   const span=b.pxHeight*(Math.abs(Math.sin(b.projectedAngle))*.46+Math.abs(Math.cos(b.projectedAngle))*b.width*.44)
-   const bottom=portrait||W<740||(side===1?1-b.cx:b.cx)*W<span+stripW+26
-   let x,y
-   if(bottom){
-     x=(W-stripW)/2
-     y=H-stripH-Math.min(42,H*.044)
-     // Reserve the clearer edge for the scent strip during a close inspection.
-     const labelY=b.cy+b.pxHeight/H*[.136,.015,.14,.123][selection]*Math.cos(b.projectedAngle)
-     if(magnify.factor>1.12){
-       if(labelY>.55)b.paperAtTop=true
-       if(labelY<.45)b.paperAtTop=false
-     }else b.paperAtTop=b.cy>.51
-     if(b.cy*H+b.pxHeight*.53>y-11&&b.paperAtTop)y=Math.max(22,H*.08)
-     strip.style.transformOrigin='50% 100%'
-     strip.style.transform='rotateX('+(-87*(1-paper))+'deg) translateY('+(1-paper)*12+'px)'
-   }else{
-     x=clamp(W*b.cx+(span+23)*side-(side===1?0:stripW),15,W-stripW-15)
-     y=clamp(H*b.cy-stripH*.5+b.pxHeight*.05,20,H-stripH-20)
-     strip.style.transformOrigin=side>0?'0% 50%':'100% 50%'
-     strip.style.transform='rotateY('+(-side*88*(1-paper))+'deg) rotateZ('+(1-paper)*-2+'deg)'
-   }
-   strip.style.setProperty('--fold',.09+.87*(1-paper))
-   scent.style.transform='translate3d('+x+'px,'+y+'px,0)'
-   scent.style.opacity=String(ease(0,.34,paper));scent.setAttribute('aria-hidden','false')
+   const caption=ease(1.92,2.36,F)*(1.-ease(1.02,1.18,magnify.factor))
+   strip.style.transform='translateY('+(1-caption)*7+'px)'
+   scent.style.opacity=String(caption)
+   scent.setAttribute('aria-hidden',String(!caption))
  }
- function render(){
+ function render(elapsed=0){
    const simple=low&&!paused&&!stills
    const z=sampleCameraPath(T)
    const align=simple?0:ease(.032,.561,T)
@@ -1733,18 +1968,14 @@ uniform vec4 uFocus;
    present.material.uniforms.uReveal.value=reveal
    if(T>0||dir!==0)spinner.quaternion.copy(saved).slerp(square,align)
    pivot.position.y=2*10*halfFov*.026*(1-align)
-   focusLens.value.w=0
+   focusLens.value.w=0;shotDetail.value.x=0
    if(reveal<1){
      camera.quaternion.identity()
      camera.position.set(0,0,base.uZ.value)
      renderEntry()
    }
    if(reveal>0){
-     const focus=poseProducts(simple?endZ:z)
-     if(focus&&selection>=0){
-        const b=bottles[selection]
-        focusLens.value.set(b.cx,1-b.cy,b.pxHeight/H*.47,focus)
-     }
+      poseProducts(simple?endZ:z,elapsed)
      lights(reveal)
    }
    setRT(null);paint(present)
@@ -1753,9 +1984,8 @@ uniform vec4 uFocus;
  }
  function matchFrame(n){
    if(n<1||n>6||pressed||orbit.drag)return
-   resetOrbit();resetZoom();cancelTouches()
+   clearSelection();resetOrbit();resetZoom();cancelTouches()
    T=MARKS[n-1];dir=0;clock=T;paused=(T>0&&T<duration)?1:0
-   clearSelection()
    saved.copy(initial);spinner.quaternion.copy(saved)
    vel.set(0,0);idleClock=0;rest=.7;mx=my=px=py=0
    world.style.cursor='default'
@@ -1786,26 +2016,29 @@ uniform vec4 uFocus;
    if(T!==duration||dir||fd||selection!==-1||stills)return
    stopOrbit()
    const bottle=bottles[i]
-   bottle.paperAtTop=bottle.cy>.51
-   bottle.paperSide=bottle.cx<.5?1:-1
-   // Preserve the physical back face when choosing a bottle from the rear.
-   eyeDir.copy(camera.position).sub(bottle.body.position).normalize()
-   const viewed=new C.Vector3(0,0,1).applyQuaternion(bottle.rest)
-   const facing=viewed.dot(eyeDir)
-   const correction=new C.Quaternion().setFromUnitVectors(viewed,eyeDir.multiplyScalar(facing<0?-1:1))
-   focusNormal.copy(bottle.rest).premultiply(new C.Quaternion().slerp(correction,.43))
+   const hover=low?0:orbit.hover
+   shot={clock,orbit,mx,my,yaw:orbit.yaw+mx*.106*hover,pitch:orbit.pitch-my*.061*hover}
+   hoverIndex=-1
+   orbit=newOrbit()
+   resetZoom(.68)
+   mx=my=px=py=0
    selection=i;F=0;fd=1
-   htmlStatus.textContent=productNames[i][0]
-   label.textContent=productNames[i][1]
+   htmlStatus.textContent=bottle.brand
+   label.textContent=bottle.name
    syncControls()
  }
  function clearSelection(){
+   if(shot){
+     stopOrbit()
+     orbit=shot.orbit;px=mx=shot.mx;py=my=shot.my
+     shot=null
+   }
    selection=-1;F=0;fd=0
    scent.style.opacity='0';scent.setAttribute('aria-hidden','true')
  }
  function closeFocus(){
    if(selection<0||fd<0)return
-   resetZoom(.32);fd=-1
+   stopOrbit();resetZoom(.32);fd=-1
  }
  function rotate(dx,dy){
    rotDelta.setFromEuler(new C.Euler(dy,dx,0,'YXZ'))
@@ -1842,7 +2075,7 @@ uniform vec4 uFocus;
  }
  stage.addEventListener('pointerleave',()=>{px=py=0})
  for(const k of ['pointerup','pointercancel','lostpointercapture'])world.addEventListener(k,release)
- enter.onclick=start;back.onclick=reverse
+ enter.onclick=start;back.onclick=()=>selection>=0?closeFocus():reverse()
  addEventListener('keydown',e=>{
     if(e.repeat||!ready||stills||pinch)return
     if(e.key==='Enter'&&T===0){e.preventDefault();start();return}
@@ -1857,10 +2090,16 @@ uniform vec4 uFocus;
     if(/^[123456]$/.test(e.key)&&!pressed)matchFrame(+e.key)
  })
  function frame(now){
-   const dt=lastTime?clamp((now-lastTime)*.001,0,.05):0
+    const elapsed=lastTime?clamp((now-lastTime)*.001,0,.16):0
+    const dt=Math.min(elapsed,.05)
    lastTime=now
    if(!document.hidden&&!paused&&(needsRender||dir||fd||pressed||orbit.drag||orbit.glide||magnify.reset||!low)){
      if(!low)clock+=dt
+      for(let i=0;i<bottles.length;i++){
+         const b=bottles[i]
+         const over=!low&&i===hoverIndex&&!shot&&!orbit.drag&&inRoom()
+         b.hover=mix(b.hover,over?1:0,1-Math.exp(-7.5*dt))
+      }
      const lag=1-Math.exp(-5.75*dt)
      mx+=(px-mx)*lag;my+=(py-my)*lag
      stepZoom(dt)
@@ -1875,7 +2114,7 @@ uniform vec4 uFocus;
          dir=0
        }
      }else if(fd){
-       F=clamp(F+fd*dt*(low?8:fd===1?1:1.53),0,fLength)
+       F=clamp(F+fd*elapsed*(low?12:fd===1?1:1.53),0,fLength)
        if(F===0){
           returnTo=selection;clearSelection()
        }else if(F===fLength)fd=0
@@ -1890,8 +2129,8 @@ uniform vec4 uFocus;
          rotate(.015*Math.cos(idleClock*.31)*rate*dt,.009*Math.sin(idleClock*.33)*rate*dt)
        }
      }
-     render()
-     if(returnTo>=0&&document.body.matches(':focus-visible'))bottles[returnTo].button.focus({preventScroll:true})
+      render(elapsed)
+      if(returnTo>=0&&document.body.matches(':focus-visible'))bottles[returnTo].button.focus({preventScroll:true})
    }
    requestAnimationFrame(frame)
  }
