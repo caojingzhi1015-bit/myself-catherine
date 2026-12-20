@@ -813,7 +813,10 @@ async function run(){
  const mobile=matchMedia('(pointer:coarse)').matches||/Android|iPhone|iPad/.test(navigator.userAgent)
  const motion=matchMedia('(prefers-reduced-motion: reduce)')
  let W,H,ar,portrait,dpr,a,px=0,py=0,mx=0,my=0
- const fLength=2.4
+ // The camera stops before the liquid and the floor reflection settle.
+ const pushLength=1.6, fLength=pushLength+.6, retreatLength=.99
+ const easeOutQuart=t=>1-(1-t)**4
+ const easeOutQuint=t=>1-(1-t)**5
  let T=0,clock=0,dir=0,selection=-1,F=0,fd=0,state='INTRO',ready=false,shot=null
  let low=motion.matches
  const target=(depth=true)=>new C.WebGLRenderTarget(1,1,{type:hasHDR?C.HalfFloatType:C.UnsignedByteType,depthBuffer:depth,stencilBuffer:false,minFilter:C.LinearFilter,magFilter:C.LinearFilter,colorSpace:C.LinearSRGBColorSpace})
@@ -1095,15 +1098,18 @@ async function run(){
  uniform vec4 uFocus;
  uniform float uAspect;
  void main(){
-   vec3 c=texture2D(uScene,vUv).rgb;
+   vec3 c=vec3(0.);
    float amount=smoothstep(0.,.72,uFocus.w)*(1.-smoothstep(.78,1.,uFocus.w));
-   vec2 radius=vec2(1./uAspect,1.)*.009*amount;
-   for(int i=0;i<12;i++){
+   vec2 radius=vec2(1./uAspect,1.)*.004*amount;
+   vec2 radial=(vUv-uFocus.xy)*.127*amount;
+   const int taps=28;
+   for(int i=0;i<taps;i++){
      float j=float(i)+.5;
-     vec2 d=vec2(cos(2.4*j),sin(2.4*j))*sqrt(j/12.);
-     c+=texture2D(uScene,vUv+radius*d).rgb;
+     float f=j/float(taps);
+     vec2 d=vec2(cos(2.4*j),sin(2.4*j))*sqrt(f);
+     c+=texture2D(uScene,vUv+radius*d-radial*(f-.42)).rgb;
    }
-   gl_FragColor=vec4(c/13.,1.);
+   gl_FragColor=vec4(c/float(taps),1.);
  }`))
  const present=screen(shader({...base,uFocus:focusLens,uGlass:U(rtGlass.texture),uGallery:U(rtRoom.texture),uPixel:U(new C.Vector2()),uReveal:U(0)},common+`
  varying vec2 vUv;
@@ -1148,13 +1154,13 @@ uniform vec4 uFocus,uDetail;
      float h=uFocus.z;
      vec2 light=(vUv-uDetail.zw)*vec2(uAspect,1.);
      float flare=exp(-540.*abs(light.x)-61.*abs(light.y))+exp(-590.*abs(light.y)-49.*abs(light.x));
-     c+=ice*(flare+.28*exp(-51.*length(light)))*bell(t-.103,.073);
+     c+=ice*(flare+.28*exp(-51.*length(light)))*bell(t,.068);
      if(t>1.23){
-       float tail=smoothstep(1.23,1.95,t);
+       float tail=smoothstep(1.23,1.6,t);
        float y=uDetail.y;
        vec2 p=vec2((vUv.x-uFocus.x)*uAspect,(vUv.y-y)*6.8)/h;
        float r=length(p);
-       float arrival=smoothstep(1.34,2.38,t);
+       float arrival=smoothstep(1.34,2.2,t);
        float ring=bell(r-(.16+.38*arrival),.019+.018*arrival)*(1.-arrival);
        float delta=(y-vUv.y)/h;
        if(delta>=0.&&delta<.105){
@@ -1415,31 +1421,41 @@ uniform vec4 uFocus,uDetail;
  function composeShot(b,move,rise){
     const p=pickRay.copy(b.body.position).sub(heroOrigin).applyQuaternion(invEye)
     const startDepth=-p.z
-    const h0=b.scale/(2*halfFov*startDepth)
+    // Start in the viewport as seen at click time. Undo an existing
+    // pinch crop along the same curve, keeping projected size monotone.
+    const view=shot.zoom
+    const factor=view?mix(view.factor,1,move):1
+    const cropX=view?view.x*(1-move):0,cropY=view?view.y*(1-move):0
+    if(view){
+      setZoom(factor,cropX,cropY)
+      if(move===1)shot.zoom=null
+    }
+    const h0=b.scale/(2*halfFov*startDepth)*(view?.factor??1)
     const h1=portrait?Math.min(.425,ar*.86):Math.min(.65,.494*ar/b.width)
-    const depth=b.scale/(2*halfFov*mix(h0,h1,move))
-    const homeX=.5+p.x/(startDepth*2*ar*halfFov)
-    const homeY=.5-p.y/(startDepth*2*halfFov)
+    const depth=b.scale*factor/(2*halfFov*mix(h0,h1,move))
+    const homeX=(.5+p.x/(startDepth*2*ar*halfFov)-(view?.x??0))*(view?.factor??1)
+    const homeY=(.5-p.y/(startDepth*2*halfFov)-(view?.y??0))*(view?.factor??1)
     const arch=4*move*(1-move)
     const targetX=portrait?.5:.28,targetY=portrait?.322:.50
     const u=mix(homeX,targetX,move)+arch*(.50-homeX)*.036
-    const breath=low?0:.0018*ease(1.7,2.4,F)*Math.sin((clock-shot.clock)*1.84)
+    const breath=low?0:.0018*ease(pushLength,fLength,F)*Math.sin((clock-shot.clock)*1.84)
     const v=mix(homeY,targetY,move)+arch*(.5-homeY)*.17+breath
-    heroPoint.set((2*u-1)*depth*halfFov*ar,(1-2*v)*depth*halfFov,-depth)
+    heroPoint.set((2*(cropX+u/factor)-1)*depth*halfFov*ar,(1-2*(cropY+v/factor))*depth*halfFov,-depth)
     // A fixed endpoint keeps slerp on one arc even from the rear of the room.
     eyeDir.set((1-2*targetX)*halfFov*ar,(2*targetY-1)*halfFov,1).normalize()
     focusNormal.setFromUnitVectors(axisZ,eyeDir).premultiply(camera.quaternion)
     b.body.position.copy(heroPoint).applyMatrix4(camera.matrixWorld)
     b.body.quaternion.slerp(focusNormal,rise)
-    const inspect=ease(1.24,2.31,F)
+    const inspect=ease(1.24,fLength,F)
     heroTurn.setFromEuler(heroEuler.set(orbit.pitch*inspect,-turn(orbit.yaw)*inspect,0,'YXZ'))
     b.body.quaternion.multiply(heroTurn)
  }
  function poseProducts(z,dt=0){
     const near=bottles[selection]
-    const rise=ease(.2,1.2,F)
-    const move=1-Math.pow(1-ease(.39,2.08,F),1.48)
-    const dim=ease(.04,1.61,F)
+    const progress=clamp(F/pushLength)
+    const rise=easeOutQuint(progress)
+    const move=easeOutQuart(progress)
+    const dim=1-(1-clamp(F/retreatLength))**2
     const bottleLight=low?1:ease(.265,1.25,-a-z)
     positionLens(z,move,near)
     for(const [i,b] of bottles.entries()){
@@ -1457,12 +1473,13 @@ uniform vec4 uFocus,uDetail;
        b.body.visible=selected||dim<1
        if(selected)composeShot(b,move,rise)
        else if(near){
-          // Let the foreground flacon clear the turning bottle's silhouette.
-          const away=b.u<near.u?-1:1
-          b.body.position.add(aim.set(away*.92*dim*ar,0,-3.6*dim).applyQuaternion(camera.quaternion))
+          // Retreat radially from the actual pick, including rear views.
+          const {dx,dy}=shot.offsets[i]
+          b.body.position.add(aim.set(dx*ar*move*3.72,dy*move*2.15,-.55*dim).applyQuaternion(camera.quaternion))
        }
-       b.body.userData.setLight(clock,selected&&F<.29?F/.29:-1,
-         bottleLight*(selected?1+.16*(1-rise):1-.991*Math.sqrt(dim)),selected?rise:0)
+       const sweep=selected&&!low&&fd>0&&F<.16?.23+.77*F/.16:-1
+       b.body.userData.setLight(clock,sweep,
+         bottleLight*(selected?1+.2*(1-rise):1-.991*Math.sqrt(dim)),selected?rise:0)
        b.body.userData.setLiquid?.(dt,!low&&(selected||!near))
        center.copy(b.body.position).project(camera)
        b.eyeDepth=-viewPoint.copy(b.body.position).applyMatrix4(camera.matrixWorldInverse).z
@@ -1475,7 +1492,8 @@ uniform vec4 uFocus,uDetail;
           actor.set(0,-.518*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
           const foot=(actor.y+1)*.5
           actor.set(.088*b.scale,.37*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
-          shotDetail.value.set(F,foot,(actor.x+1)*.5,(actor.y+1)*.5)
+          const detailTime=fd<0||low?Math.max(.22,F):Math.max(.00001,F)
+          shotDetail.value.set(detailTime,foot,(actor.x+1)*.5,(actor.y+1)*.5)
        }
        if(i===0&&selection<0){
           actor.set(0,-.497*b.scale,0).applyQuaternion(b.body.quaternion).add(b.body.position).project(camera)
@@ -1490,9 +1508,9 @@ uniform vec4 uFocus,uDetail;
  }
  function lights(reveal){
     const front=bottles[selection]?.body
-    const defocus=front&&F>0&&F<1.61
+    const defocus=front&&!low&&F>0&&F<retreatLength
     setRT(rtMirror)
-    if(!front||F<1.61)paint(mirrorScene)
+    if(!front||F<retreatLength)paint(mirrorScene)
     setRT(defocus?rtBack:rtRoom);paint(fogless)
     group.visible=reveal>0
     if(front)front.visible=false
@@ -1549,15 +1567,15 @@ uniform vec4 uFocus,uDetail;
        vec4 v=viewMatrix*vec4(point+uOrigin,1.);
        gl_Position=projectionMatrix*v;
         vec2 offset=(uFocus.xy*2.-1.)*gl_Position.w-gl_Position.xy;
-        float dist=length(offset*vec2(uAspect,1.))/max(.01,gl_Position.w);
-        gl_Position.xy+=offset*(.47*sqrt(uDim)*(1.-smoothstep(.23,.97,dist)));
+       float burst=uDim*(1.-uDim);
+       gl_Position.xy-=offset*(.22*burst);
        float d=max(.01,-v.z);
        float bokeh=1.-smoothstep(2.5,8.1,d);
        float pSize=(.0039+.0056*aSpeck.z)*clamp(uSize.y,490.,2400.)*clamp(12./d,.67,1.92);
        gl_PointSize=clamp(pSize*sqrt(uView.x)*(1.+2.8*bokeh+.22*aSpeck.w),2.4,48.);
        float beam=.58+.37*sin(1.64*t+p+.33*position.y);
        float power=.077+.86*pow(aSpeck.y,3.6);
-       power*=(1.-.31*aSpeck.w)*beam*(.78+uGleam*.55)*(1.-.65*uDim);
+       power*=(1.+14.*burst)*(1.-.31*aSpeck.w)*beam*(.78+uGleam*.55)*(1.-.65*uDim);
        power*=smoothstep(.65,3.,d)*(.7+.3*smoothstep(-1.,1.,position.y));
        tint=vec4(mix(vec3(.50,.77,1.),vec3(.93,.99,1.),aSpeck.z)*power,bokeh);
      }`,{transparent:true,depthTest:true,blending:C.AdditiveBlending})
@@ -1950,7 +1968,7 @@ uniform vec4 uFocus,uDetail;
       s.width=width+'px';s.height=height+'px'
       s.transform='translate3d('+(b.cx*W-width/2)+'px,'+(b.cy*H-height/2)+'px,0) rotate('+(-b.projectedAngle)+'rad)'
    }
-   const caption=ease(1.92,2.36,F)*(1.-ease(1.02,1.18,magnify.factor))
+   const caption=ease(1.27,pushLength,F)*(1.-ease(1.02,1.18,magnify.factor))
    strip.style.transform='translateY('+(1-caption)*7+'px)'
    scent.style.opacity=String(caption)
    scent.setAttribute('aria-hidden',String(!caption))
@@ -2017,19 +2035,24 @@ uniform vec4 uFocus,uDetail;
    stopOrbit()
    const bottle=bottles[i]
    const hover=low?0:orbit.hover
-   shot={clock,orbit,mx,my,yaw:orbit.yaw+mx*.106*hover,pitch:orbit.pitch-my*.061*hover}
+   const offsets=bottles.map(b=>({dx:(b.cx-bottle.cx)/magnify.factor,dy:(bottle.cy-b.cy)/magnify.factor}))
+   const {factor,x,y}=magnify
+   const zoom=factor>1?{factor,x,y}:null
+   magnify.reset=null
+   shot={clock,orbit,mx,my,offsets,zoom,yaw:orbit.yaw+mx*.106*hover,pitch:orbit.pitch-my*.061*hover}
    hoverIndex=-1
    orbit=newOrbit()
-   resetZoom(.68)
    mx=my=px=py=0
    selection=i;F=0;fd=1
    htmlStatus.textContent=bottle.brand
    label.textContent=bottle.name
-   syncControls()
+   // Draw the selection glint on click, even on a low-refresh display.
+   render()
  }
  function clearSelection(){
    if(shot){
      stopOrbit()
+     if(shot.zoom)setZoom(shot.zoom.factor,shot.zoom.x,shot.zoom.y)
      orbit=shot.orbit;px=mx=shot.mx;py=my=shot.my
      shot=null
    }
@@ -2038,7 +2061,10 @@ uniform vec4 uFocus,uDetail;
  }
  function closeFocus(){
    if(selection<0||fd<0)return
-   stopOrbit();resetZoom(.32);fd=-1
+   stopOrbit()
+   if(!shot.zoom)resetZoom(.24)
+   shot.exit={from:F,time:0,duration:Math.min(.85,.16+.42*F)}
+   fd=-1
  }
  function rotate(dx,dy){
    rotDelta.setFromEuler(new C.Euler(dy,dx,0,'YXZ'))
@@ -2114,8 +2140,15 @@ uniform vec4 uFocus,uDetail;
          dir=0
        }
      }else if(fd){
-       F=clamp(F+fd*elapsed*(low?12:fd===1?1:1.53),0,fLength)
-       if(F===0){
+       if(low)F=fd>0?fLength:0
+       else if(fd>0)F=Math.min(fLength,F+elapsed)
+       else{
+          // Accelerate through the quiet end of the shot, then brake at home.
+          const exit=shot.exit
+          exit.time+=elapsed
+          F=exit.from*(1-clamp(exit.time/exit.duration))**2
+       }
+       if(F===0&&fd<0){
           returnTo=selection;clearSelection()
        }else if(F===fLength)fd=0
      }else if(T===0&&!pressed&&!pinch&&!low){
